@@ -7240,6 +7240,20 @@ module Rvim
       File.join(base, 'rvim')
     end
 
+    # A user init.lua with no Lua runtime means the whole config is
+    # silently skipped — settings like clipboard=unnamedplus never take
+    # effect and the editor otherwise looks healthy. Surface that loudly
+    # at startup (nvim shows its config errors on a press-ENTER screen).
+    def self.lua_config_warning
+      return nil if Rvim::Lua::Runtime.available?
+
+      rc = init_lua_path
+      return nil unless File.exist?(rc)
+
+      "rvim: Lua runtime unavailable — #{rc} was NOT loaded\n" \
+        "  (#{Rvim::Lua::Runtime.unavailable_reason})"
+    end
+
     # NeoVim auto-prepends $XDG_CONFIG_HOME/nvim and its after/ to runtimepath
     # so plugins authored as `~/.config/nvim/lua/<mod>.lua` are reachable via
     # require('<mod>'). Mirror that for rvim.
@@ -7288,6 +7302,13 @@ module Rvim
       unless norc
         [File.expand_path(RVIMRC_PATH), init_vim_path, init_lua_path].each do |rc|
           editor.source(rc) if File.exist?(rc)
+        end
+        if (warning = lua_config_warning)
+          $stderr.puts warning
+          if $stdin.tty?
+            $stderr.print 'Press ENTER to continue'
+            $stdin.gets
+          end
         end
       end
       if filepaths.empty?
