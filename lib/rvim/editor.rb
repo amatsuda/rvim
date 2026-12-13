@@ -7489,14 +7489,79 @@ module Rvim
               editor.handle_ctrl_c_interrupt
             end
             break if editor.quit?
+          rescue Interrupt
+            # Ctrl-C that lands outside read_io (mid-render, mid-pump).
+            editor.handle_ctrl_c_interrupt
+          rescue StandardError => e
+            # A bug in one key handler, pump or the renderer must not take
+            # the whole editor (and every unsaved buffer) down with it.
+            # Report it, reset half-finished input state, keep going.
+            editor.report_internal_error(e)
           end
         end
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        recovered = editor&.emergency_save || []
+        unless e.is_a?(SystemExit)
+          screen&.teardown
+          screen = nil
+          recovered.each { |path| $stderr.puts "rvim: unsaved changes written to #{path}" }
+        end
+        raise
       ensure
         editor&.finalize
         screen&.teardown
         Reline::IOGate.deprep(otio) if otio
       end
       editor&.exit_code || 0
+    end
+
+    def self.state_dir
+      base = ENV['XDG_STATE_HOME'].to_s
+      base = File.expand_path('~/.local/state') if base.empty?
+      File.join(base, 'rvim')
+    end
+
+    # Surface an unexpected exception from the main loop as an error
+    # message (full backtrace in :messages and rvim.log) and drop any
+    # half-entered command so the next key starts from a clean state.
+    def report_internal_error(error)
+      @waiting_proc = nil
+      @rvim_pending_op = nil
+      @rvim_text_object_pending = nil
+      detail = ["#{error.class}: #{error.message}", *Array(error.backtrace).first(15).map { |l| "  #{l}" }]
+      @messages.concat(detail)
+      begin
+        FileUtils.mkdir_p(self.class.state_dir)
+        File.open(File.join(self.class.state_dir, 'rvim.log'), 'a') do |f|
+          f.puts "[#{Time.now}] internal error", *detail
+        end
+      rescue SystemCallError
+        nil
+      end
+      @status_message = "rvim: internal error: #{error.class}: #{error.message} (see :messages)"
+    rescue StandardError
+      nil
+    end
+
+    # Last-ditch rescue when the editor dies with an unexpected exception:
+    # write every modified buffer to <state_dir>/recover/ (never over the
+    # original file, which may be what triggered the failure). Returns
+    # the paths written.
+    def emergency_save
+      save_current_buffer if @current_buffer
+      dir = File.join(self.class.state_dir, 'recover')
+      stamp = Time.now.strftime('%Y%m%d-%H%M%S')
+      @buffers.values.select(&:modified).filter_map do |buf|
+        name = buf.filepath ? File.basename(buf.filepath) : "noname-#{buf.id}"
+        target = File.join(dir, "#{name}.#{stamp}.#{Process.pid}")
+        FileUtils.mkdir_p(dir)
+        File.write(target, buf.lines.join("\n") + "\n")
+        target
+      rescue StandardError
+        nil
+      end
+    rescue StandardError
+      []
     end
   end
 end
