@@ -4308,6 +4308,15 @@ module Rvim
       @screen&.render
     end
 
+    # Reline::LineEditor#update follows every key with scroll_into_view
+    # and update_dialogs, which re-wrap and escape EVERY buffer line to
+    # place Reline's own cursor and dialogs. rvim draws its own screen
+    # (Rvim::Screen) and uses neither, and on a 100k-line file that
+    # bookkeeping cost ~0.7s per edit keystroke. Skip it.
+    def scroll_into_view; end
+
+    def update_dialogs(_key = nil); end
+
     def update(key)
       # Hover popup intercepts a few scroll / dismiss keys so long
       # docs are actually readable; anything else dismisses and falls
@@ -4358,7 +4367,7 @@ module Rvim
         # The second key of an operator (the `d` in `dd`, the `w` in
         # `dw`) is part of the change too. Record it BEFORE applying
         # so `.` can replay the full sequence.
-        op_pre_buffer = @buffer_of_lines.map(&:dup)
+        op_pre_buffer = Rvim::BufferSnapshot.new(@buffer_of_lines)
         op_pre_mode = editing_mode_label
         record_change_key(key, false) unless @replaying || dot_replay_key?(key)
         record_macro_key(key) unless @replaying
@@ -4397,7 +4406,7 @@ module Rvim
           # We bypass Reline's input_key, so push undo manually when the
           # operator mutated the buffer. Yank doesn't change the buffer
           # but the snapshot still gets compared, so this is uniform.
-          if op_pre_buffer != @buffer_of_lines
+          if op_pre_buffer.changed?(@buffer_of_lines)
             push_undo_redo(true)
           end
           sync_current_buffer_lines
@@ -4480,12 +4489,12 @@ module Rvim
       end
 
       pre_idle = idle_for_recording?
-      pre_buffer = @buffer_of_lines.map(&:dup)
+      pre_buffer = Rvim::BufferSnapshot.new(@buffer_of_lines)
       pre_mode = editing_mode_label
       # `.` itself isn't a change — it just replays the last one. If
       # we recorded it, the next `.` would replay [`.`] which would
       # recurse into rvim_dot indefinitely.
-      record_change_key(key, pre_idle) unless @replaying || dot_replay_key?(key)
+      record_change_key(key, pre_idle, pre_buffer) unless @replaying || dot_replay_key?(key)
       record_macro_key(key) unless @replaying
 
       if @prompt_mode
@@ -4494,7 +4503,7 @@ module Rvim
         result = intercept_visual_key(key)
         unless result
           super
-          @modified = true if pre_buffer != @buffer_of_lines
+          @modified = true if pre_buffer.changed?(@buffer_of_lines)
           extend_visual_cursor_past_eol_if(key)
         end
       elsif @rvim_text_object_pending
@@ -4511,7 +4520,7 @@ module Rvim
       else
         @status_message = nil
         super
-        @modified = true if pre_buffer != @buffer_of_lines
+        @modified = true if pre_buffer.changed?(@buffer_of_lines)
         maybe_expand_insert_abbreviation(key)
       end
 
@@ -4791,7 +4800,8 @@ module Rvim
     end
 
     private def capture_special_marks(pre_buffer, pre_mode)
-      if pre_buffer != @buffer_of_lines
+      changed = pre_buffer.is_a?(Rvim::BufferSnapshot) ? pre_buffer.changed?(@buffer_of_lines) : pre_buffer != @buffer_of_lines
+      if changed
         @last_change_pos = [@line_index, @byte_pointer]
         # Notify buffer listeners (nvim_buf_attach's on_lines). The
         # range covered is a coarse "everything from line 0 to the
@@ -4906,10 +4916,10 @@ module Rvim
       key && key.method_symbol == :rvim_dot && editing_mode_label == :vi_command
     end
 
-    private def record_change_key(key, was_idle)
+    private def record_change_key(key, was_idle, snapshot = nil)
       if was_idle
         @change_keys = [key]
-        @change_buffer_snapshot = @buffer_of_lines.map(&:dup)
+        @change_buffer_snapshot = snapshot || Rvim::BufferSnapshot.new(@buffer_of_lines)
       else
         @change_keys << key
       end
@@ -4918,7 +4928,7 @@ module Rvim
     private def freeze_change_if_settled(_pre_buffer)
       return unless idle_for_recording?
       return if @change_buffer_snapshot.nil?
-      return if @change_buffer_snapshot == @buffer_of_lines
+      return unless @change_buffer_snapshot.changed?(@buffer_of_lines)
 
       @last_change_keys = @change_keys.dup
       @change_keys = []
