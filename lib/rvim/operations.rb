@@ -222,27 +222,38 @@ module Rvim
     end
 
     def shift_right(editor, sel, count: 1)
-      shiftwidth = editor.settings.get(:shiftwidth)
-      indent = ' ' * (shiftwidth * count)
-      (sel.start_line..sel.end_line).each do |i|
-        line = editor.buffer_of_lines[i]
-        editor.buffer_of_lines[i] = String.new(indent + line.to_s, encoding: editor.encoding)
-      end
-      editor.move_cursor_to(sel.start_line, 0)
+      shift_range(editor, sel.start_line, sel.end_line, count)
     end
 
     def shift_left(editor, sel, count: 1)
-      shiftwidth = editor.settings.get(:shiftwidth)
-      strip = shiftwidth * count
-      (sel.start_line..sel.end_line).each do |i|
+      shift_range(editor, sel.start_line, sel.end_line, -count)
+    end
+
+    # Shift lines first..last by +levels+ shiftwidths (negative = left).
+    # Indent is measured in display columns (tabs count to the next
+    # tabstop) and re-rendered with tabs unless 'expandtab', so `<<`
+    # can unindent tab-indented code and `>>` respects noexpandtab.
+    # Blank lines aren't indented, like vim.
+    def shift_range(editor, first, last, levels)
+      ts = editor.settings.get(:tabstop).to_i
+      ts = 8 if ts <= 0
+      sw = editor.settings.get(:shiftwidth).to_i
+      sw = ts if sw <= 0
+      expand = editor.settings.get(:expandtab)
+      (first..last).each do |i|
         line = editor.buffer_of_lines[i]
         next unless line
+        next if levels.positive? && line.empty?
 
-        leading = line.bytes.take_while { |b| b == 0x20 }.size
-        remove = [leading, strip].min
-        editor.buffer_of_lines[i] = String.new(line.byteslice(remove, line.bytesize - remove) || '', encoding: editor.encoding)
+        lead = line[/\A[ \t]*/]
+        width = 0
+        lead.each_char { |c| width = c == "\t" ? (width / ts + 1) * ts : width + 1 }
+        new_width = [width + levels * sw, 0].max
+        indent = expand ? ' ' * new_width : ("\t" * (new_width / ts)) + (' ' * (new_width % ts))
+        editor.buffer_of_lines[i] = String.new(indent + line[lead.length..], encoding: editor.encoding)
       end
-      editor.move_cursor_to(sel.start_line, 0)
+      target = editor.buffer_of_lines[first].to_s
+      editor.move_cursor_to(first, target[/\A[ \t]*/].bytesize)
     end
 
     def ensure_buffer_nonempty(editor)

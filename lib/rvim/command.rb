@@ -83,6 +83,21 @@ module Rvim
 
       generic_range = pre_range
 
+      if (m = /\A(?<dir>>+|<+)\s*(?<count>\d*)\s*\z/.match(str))
+        levels = m[:dir].length * (m[:dir].start_with?('>') ? 1 : -1)
+        return Parsed.new(verb: :shift, arg: m[:count], sub: { levels: levels }, bang: false, line_number: nil, range: pre_range)
+      end
+
+      # :w>>file / :w>> file — append form glued to the verb.
+      if (m = /\A(?<verb>w|write)(?<bang>!?)\s*(?<rest>>>.*)\z/.match(str))
+        return Parsed.new(verb: :w, arg: m[:rest], bang: !m[:bang].empty?, line_number: nil, range: pre_range)
+      end
+
+      # :ka — set mark a (the mark name may abut the verb).
+      if (m = /\Ak\s*(?<name>[a-zA-Z'`\[\]<>])\z/.match(str))
+        return Parsed.new(verb: :mark, arg: m[:name], bang: false, line_number: nil, range: pre_range)
+      end
+
       tokens = str.split(/\s+/, 2)
       head = tokens[0]
       arg = tokens[1]
@@ -105,7 +120,27 @@ module Rvim
              when 'q', 'quit' then :q
              when 'qa', 'qall', 'quitall' then :qa
              when 'wq' then :wq
-             when 'x' then :wq
+             when 'x', 'xit', 'exi', 'exit' then :xit
+             when 'u', 'un', 'undo' then :undo
+             when 'red', 'redo' then :redo
+             when 'on', 'only' then :only
+             when 'clo', 'close' then :close
+             when 'new' then :new
+             when 'vne', 'vnew' then :vnew
+             when 'ene', 'enew' then :enew
+             when 'wa', 'wall' then :wall
+             when 'wqa', 'wqall', 'xa', 'xall' then :wqall
+             when 'up', 'update' then :update
+             when 'sav', 'saveas' then :saveas
+             when 'bf', 'bfirst', 'br', 'brewind' then :bfirst
+             when 'bl', 'blast' then :blast
+             when 'cfir', 'cfirst', 'cr', 'crewind' then :cfirst
+             when 'cla', 'clast' then :clast
+             when 'ma', 'mark' then :mark
+             when 'delm', 'delmarks' then :delmarks
+             when 'winc', 'wincmd' then :wincmd
+             when 'star', 'startinsert' then :startinsert
+             when 'stopi', 'stopinsert' then :stopinsert
              when 'cq', 'cquit' then :cq
              when 'a', 'append' then :append
              when 'i', 'insert' then :insert_lines
@@ -153,7 +188,7 @@ module Rvim
              when 'keepalt', 'keepa' then :keepjumps
              when 'noautocmd', 'noa' then :keepjumps
              when 'verbose', 'verb' then :verbose
-             when 'redir', 'red' then :redir
+             when 'redir', 'redi' then :redir
              when 'command', 'com' then :user_command_def
              when 'delcommand', 'delc' then :user_command_del
              when 'help', 'h' then :help
@@ -377,6 +412,64 @@ module Rvim
         execute_quit(editor, parsed)
       when :cq
         editor.quit!(exit_code: 1)
+      when :xit
+        execute_write(editor, parsed) if editor.modified || (parsed.arg && !parsed.arg.empty?)
+        execute_quit(editor, parsed) unless editor.modified
+      when :update
+        execute_write(editor, parsed) if editor.modified
+      when :wall
+        save_all_modified(editor)
+      when :wqall
+        save_all_modified(editor)
+        execute_quit_all(editor, parsed)
+      when :saveas
+        execute_saveas(editor, parsed)
+      when :undo
+        editor.send(:undo, nil)
+      when :redo
+        editor.send(:redo, nil)
+      when :only
+        editor.only_window
+      when :close
+        if editor.windows.size < 2
+          editor.status_message = 'E444: Cannot close last window'
+        else
+          editor.close_current_window
+        end
+      when :new, :vnew
+        editor.new_window(parsed.verb == :vnew ? :vertical : :horizontal, parsed.arg)
+        editor.instance_variable_get(:@config).editing_mode = :vi_command
+      when :enew
+        if editor.modified && !parsed.bang && !editor.settings.get(:hidden)
+          editor.status_message = 'E37: No write since last change (add ! to override)'
+        else
+          editor.open(nil)
+          editor.instance_variable_get(:@config).editing_mode = :vi_command
+        end
+      when :bfirst, :blast
+        execute_buffer_edge(editor, parsed)
+      when :cfirst, :clast
+        qf = editor.quickfix
+        n = parsed.arg.to_s.strip
+        n = (parsed.verb == :cfirst ? 1 : qf.size).to_s if n.empty?
+        execute_cc(editor, Parsed.new(verb: :cc, arg: n))
+      when :mark
+        execute_mark(editor, parsed)
+      when :delmarks
+        execute_delmarks(editor, parsed)
+      when :wincmd
+        ch = parsed.arg.to_s.strip[0]
+        editor.status_message = 'E471: Argument required' unless ch && editor.window_command(ch)
+      when :startinsert
+        cfg = editor.instance_variable_get(:@config)
+        if parsed.bang
+          editor.instance_variable_set(:@byte_pointer, editor.buffer_of_lines[editor.line_index].to_s.bytesize)
+        end
+        cfg.editing_mode = :vi_insert
+      when :stopinsert
+        editor.instance_variable_get(:@config).editing_mode = :vi_command
+      when :shift
+        execute_shift(editor, parsed)
       when :append
         editor.start_ex_input(:append, range: parsed.range, line_number: parsed.line_number)
       when :insert_lines
@@ -2582,16 +2675,153 @@ module Rvim
       [header] + rows
     end
 
+    # :[range]w[rite][!] [file]   :w >> file   :[range]w !cmd
     def self.execute_write(editor, parsed)
-      target = parsed.arg && !parsed.arg.empty? ? parsed.arg : editor.filepath
+      arg = parsed.arg.to_s.strip
+      lines = editor.buffer_of_lines
+      lines = lines[Range.new(*resolve_sub_range(editor, parsed.range))] if parsed.range
+
+      if arg.start_with?('!')
+        cmd = arg[1..].strip
+        result = Rvim::Filter.run(cmd, input: lines.map { |l| "#{l}\n" }.join,
+                                       shell: editor.settings.get(:shell), shellcmdflag: editor.settings.get(:shellcmdflag))
+        output = (result.stdout.to_s + result.stderr.to_s).split("\n")
+        editor.show_list(output) unless output.empty?
+        return
+      end
+
+      append = false
+      if arg.start_with?('>>')
+        append = true
+        arg = arg[2..].strip
+      end
+      target = arg.empty? ? editor.filepath : File.expand_path(arg)
       if target.nil?
         editor.status_message = 'E32: No file name'
         return
       end
-      editor.save(target)
-      editor.status_message = "\"#{target}\" written"
-    rescue => e
-      editor.status_message = "E: #{e.message}"
+
+      own_file = editor.filepath && File.expand_path(editor.filepath) == File.expand_path(target)
+      if append
+        editor.write_to(target, lines: lines, append: true)
+        editor.status_message = "\"#{arg.empty? ? editor.filepath : arg}\" #{lines.size}L appended"
+        return
+      end
+
+      if own_file && !parsed.range
+        editor.save
+      elsif editor.filepath.nil? && !parsed.range
+        # Writing an unnamed buffer gives it that name, like vim.
+        editor.save(arg)
+      else
+        if File.exist?(target) && !parsed.bang && !own_file
+          editor.status_message = 'E13: File exists (add ! to override)'
+          return
+        end
+        editor.write_to(target, lines: lines)
+      end
+      shown = arg.empty? ? editor.filepath : arg
+      editor.status_message = "\"#{shown}\" #{lines.size}L, #{lines.sum { |l| l.bytesize + 1 }}B written"
+    rescue SystemCallError, IOError => e
+      editor.status_message = "E212: Can't open file for writing: #{e.message}"
+    end
+
+    # :sav[eas][!] {file} — write to {file} and make it the buffer's file.
+    def self.execute_saveas(editor, parsed)
+      arg = parsed.arg.to_s.strip
+      if arg.empty?
+        editor.status_message = 'E471: Argument required'
+        return
+      end
+      if File.exist?(arg) && !parsed.bang
+        editor.status_message = 'E13: File exists (add ! to override)'
+        return
+      end
+      editor.save(arg)
+      editor.status_message = "\"#{arg}\" #{editor.buffer_of_lines.size}L written"
+    rescue SystemCallError, IOError => e
+      editor.status_message = "E212: Can't open file for writing: #{e.message}"
+    end
+
+    def self.execute_buffer_edge(editor, parsed)
+      order = editor.buffer_order
+      return if order.empty?
+
+      if editor.modified && !parsed.bang && !editor.settings.get(:hidden) && !editor.settings.get(:autowrite)
+        editor.status_message = 'E37: No write since last change (add ! to override)'
+        return
+      end
+      editor.autowrite_if_modified
+      id = parsed.verb == :bfirst ? order.first : order.last
+      editor.swap_to_buffer(editor.buffers[id]) unless editor.current_buffer&.id == id
+      editor.instance_variable_get(:@config).editing_mode = :vi_command
+    end
+
+    # :[range]ma[rk] {a-zA-Z'} / :[range]k{a-zA-Z'}
+    def self.execute_mark(editor, parsed)
+      name = parsed.arg.to_s.strip
+      unless name.length == 1
+        editor.status_message = name.empty? ? 'E471: Argument required' : 'E488: Trailing characters'
+        return
+      end
+      line = parsed.range ? resolve_sub_range(editor, parsed.range).last : editor.line_index
+      case name
+      when /\A[a-z]\z/
+        editor.instance_variable_get(:@marks).set(name, line, 0)
+      when /\A[A-Z]\z/
+        editor.instance_variable_get(:@global_marks).set(name, editor.current_buffer&.id, line, 0)
+      when "'", '`'
+        saved = editor.line_index
+        editor.instance_variable_set(:@line_index, line)
+        editor.push_jump
+        editor.instance_variable_set(:@line_index, saved)
+      else
+        editor.status_message = 'E191: Argument must be a letter or forward/backward quote'
+      end
+    end
+
+    # :delm[arks] {marks}  (a b, a-d, A)   :delm[arks]!  (all a-z)
+    def self.execute_delmarks(editor, parsed)
+      local = editor.instance_variable_get(:@marks)
+      global = editor.instance_variable_get(:@global_marks)
+      if parsed.bang
+        ('a'..'z').each { |c| local.delete(c) }
+        return
+      end
+      spec = parsed.arg.to_s.delete(' ')
+      if spec.empty?
+        editor.status_message = 'E471: Argument required'
+        return
+      end
+      names = []
+      spec.scan(/([a-zA-Z0-9])-([a-zA-Z0-9])|(.)/) do |from, to, single|
+        if from
+          unless (from =~ /[a-z]/ && to =~ /[a-z]/) || (from =~ /[A-Z]/ && to =~ /[A-Z]/) || (from =~ /\d/ && to =~ /\d/)
+            editor.status_message = "E475: Invalid argument: #{from}-#{to}"
+            return
+          end
+          names.concat((from..to).to_a)
+        else
+          names << single
+        end
+      end
+      names.each do |n|
+        if n.match?(/\A[a-z]\z/) then local.delete(n)
+        elsif n.match?(/\A[A-Z0-9]\z/) then global.delete(n)
+        end
+      end
+    end
+
+    # :[range]> [count] / :[range]< [count] (repeat the char for more levels)
+    def self.execute_shift(editor, parsed)
+      first, last = parsed.range ? resolve_sub_range(editor, parsed.range) : [editor.line_index] * 2
+      count = parsed.arg.to_s
+      unless count.empty?
+        first = last
+        last = [first + count.to_i - 1, editor.buffer_of_lines.size - 1].min
+      end
+      Rvim::Operations.shift_range(editor, first, last, parsed.sub[:levels])
+      editor.modified = true
     end
 
     def self.execute_quit(editor, parsed)

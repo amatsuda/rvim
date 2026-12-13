@@ -850,23 +850,47 @@ module Rvim
     private def rvim_window_prefix(key)
       @waiting_proc = lambda do |k, _sym|
         @waiting_proc = nil
-        ch = k.is_a?(Integer) ? k.chr : k.to_s
-        case ch
-        when 's', 'S' then split_horizontal
-        when 'v', 'V' then split_vertical
-        when 'h' then focus_window(:left)
-        when 'j' then focus_window(:down)
-        when 'k' then focus_window(:up)
-        when 'l' then focus_window(:right)
-        when 'w', "\x17" then focus_next_window
-        when 'c' then close_current_window
-        when '+' then resize_current(:height, +1)
-        when '-' then resize_current(:height, -1)
-        when '>' then resize_current(:width, +1)
-        when '<' then resize_current(:width, -1)
-        when '=' then equalize_windows
-        end
+        window_command(k.is_a?(Integer) ? k.chr : k.to_s)
       end
+    end
+
+    # One CTRL-W command (also reachable as :wincmd {ch}).
+    def window_command(ch)
+      case ch
+      when 's', 'S', "\x13" then split_horizontal
+      when 'v', 'V', "\x16" then split_vertical
+      when 'n', "\x0E" then new_window(:horizontal)
+      when 'h', "\x08" then focus_window(:left)
+      when 'j', "\x0A" then focus_window(:down)
+      when 'k', "\x0B" then focus_window(:up)
+      when 'l', "\x0C" then focus_window(:right)
+      when 'w', "\x17" then focus_next_window
+      when 'c' then close_current_window
+      when 'o', "\x0F" then only_window
+      when 'q', "\x11" then Rvim::Command.execute(self, Rvim::Command.parse('quit'))
+      when '+' then resize_current(:height, +1)
+      when '-' then resize_current(:height, -1)
+      when '>' then resize_current(:width, +1)
+      when '<' then resize_current(:width, -1)
+      when '=' then equalize_windows
+      else return false
+      end
+      true
+    end
+
+    # :only / CTRL-W o — close every other window in the tab.
+    def only_window
+      return if @windows.size < 2
+
+      @windows = [@current_window]
+      @split_orientation = nil
+    end
+
+    # :new / :vnew / CTRL-W n — split, then edit +path+ (or a fresh
+    # [No Name] buffer) in the new window.
+    def new_window(orientation, path = nil)
+      orientation == :vertical ? split_vertical : split_horizontal
+      open(path.nil? || path.empty? ? nil : path)
     end
 
     def resize_current(axis, delta)
@@ -4171,6 +4195,21 @@ module Rvim
       end
       Rvim::UndoFile.write(target, @undo_redo_history, @undo_redo_index) if @settings.get(:undofile)
       @autocommands&.fire(:bufwritepost, target.to_s, self)
+    end
+
+    # Write +lines+ (default: the whole buffer) to +target+ without
+    # adopting it as the buffer's file: :w {other}, :[range]w {file} and
+    # :w >> {file}. Honors fileformat / fileencoding / endofline like
+    # #save, but leaves 'modified' alone, as vim does.
+    def write_to(target, lines: @buffer_of_lines, append: false)
+      ff = @current_buffer&.fileformat || @settings.get(:fileformat) || 'unix'
+      sep = { 'dos' => "\r\n", 'mac' => "\r" }.fetch(ff, "\n")
+      enc = @settings.get(:fileencoding).to_s
+      enc = 'utf-8' if enc.empty?
+      content = lines.join(sep)
+      content += sep if @settings.get(:fixendofline) || @settings.get(:endofline)
+      content = content.encode(enc, invalid: :replace, undef: :replace) if enc.downcase != 'utf-8'
+      File.open(target, append ? 'ab' : 'wb') { |f| f.write(content) }
     end
 
     def quit?

@@ -19,6 +19,10 @@ module Rvim
       @table.clear
     end
 
+    def delete(name)
+      @table.delete(name)
+    end
+
     def get(name, editor)
       case name
       when "'", '`'
@@ -54,6 +58,10 @@ module Rvim
 
     def get(name)
       @table[name.to_s.upcase] if name =~ /\A[A-Z]\z/i
+    end
+
+    def delete(name)
+      @table.delete(name.to_s)
     end
 
     def clear_buffer(buffer_id)

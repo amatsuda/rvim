@@ -25,7 +25,8 @@ class TestCommand < Test::Unit::TestCase
 
   def test_parse_wq_and_x
     assert_equal :wq, Rvim::Command.parse(':wq').verb
-    assert_equal :wq, Rvim::Command.parse(':x').verb
+    # :x only writes when the buffer is modified (vim's :xit), unlike :wq.
+    assert_equal :xit, Rvim::Command.parse(':x').verb
   end
 
   def test_parse_e_with_path
