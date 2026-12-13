@@ -38,10 +38,27 @@ module Rvim
       str.strip!
       return nil if str.empty?
 
+      # Peel a leading range (`.,$`, `'a,'b`, `/pat/;+2`, `%`, ...) off
+      # once, up front. Plain numeric / % / '<,'> ranges keep their
+      # historical representations ([a, b], :whole, :visual); anything
+      # that needs editor state to resolve stays an ExRange.
+      pre_range = nil
+      range_obj, rest = Rvim::ExRange.scan(str)
+      if range_obj
+        token = str[0, str.length - rest.length]
+        str = rest.lstrip
+        if str.empty?
+          return Parsed.new(verb: :goto, arg: nil, bang: false, line_number: token.to_i) if token.match?(/\A\d+\z/)
+
+          return Parsed.new(verb: :goto, arg: nil, bang: false, line_number: nil, range: legacy_range(token) || range_obj)
+        end
+        pre_range = legacy_range(token) || range_obj
+      end
+
       if (m = SUBSTITUTE_RE.match(str))
         return Parsed.new(
           verb: :sub,
-          range: parse_range(m[:range]),
+          range: pre_range || parse_range(m[:range]),
           sub: {
             pattern: m[:pat],
             replacement: m[:rep],
@@ -55,8 +72,8 @@ module Rvim
       end
 
       if (m = FILTER_RE.match(str))
-        if m[:range]
-          return Parsed.new(verb: :filter, range: parse_range(m[:range]), arg: m[:cmd], bang: false, line_number: nil)
+        if pre_range || m[:range]
+          return Parsed.new(verb: :filter, range: pre_range || parse_range(m[:range]), arg: m[:cmd], bang: false, line_number: nil)
         else
           return Parsed.new(verb: :bang, arg: m[:cmd], bang: false, line_number: nil)
         end
@@ -65,25 +82,14 @@ module Rvim
       if (m = SORT_RE.match(str))
         return Parsed.new(
           verb: :sort,
-          range: m[:range] ? parse_range(m[:range]) : nil,
+          range: pre_range || (m[:range] ? parse_range(m[:range]) : nil),
           arg: m[:flags].to_s,
           bang: !m[:bang].nil?,
           line_number: nil,
         )
       end
 
-      if str.match?(/\A\d+\z/)
-        return Parsed.new(verb: :goto, arg: nil, bang: false, line_number: str.to_i)
-      end
-
-      # Generic range prefix: strip a leading range like 5,10 or % or '<,'>
-      # if it's followed by an alphabetic verb. Substitute/filter/sort have
-      # their own range parsing above, so they never reach this path.
-      generic_range = nil
-      if (m = /\A(?<r>%|\d+(?:,\d+)?|'<,'>)\s*(?<rest>[a-zA-Z].*)\z/.match(str))
-        generic_range = parse_range(m[:r])
-        str = m[:rest]
-      end
+      generic_range = pre_range
 
       tokens = str.split(/\s+/, 2)
       head = tokens[0]
@@ -91,6 +97,11 @@ module Rvim
       # Allow short verbs with an immediate numeric argument (e.g. :1t2, :5d3).
       # Split the leading letters off the head when the rest is digits.
       if (m = /\A(?<verb>[a-zA-Z]+!?)(?<rest>\d.*)\z/.match(head))
+        head = m[:verb]
+        arg = arg ? "#{m[:rest]} #{arg}" : m[:rest]
+      end
+      # :m$ / :t. / :m-2 / :co'a — the destination address can abut the verb.
+      if (m = /\A(?<verb>m|mo|mov|move|t|co|cop|copy)(?<rest>[.$'+\-\/?\\].*)\z/.match(head))
         head = m[:verb]
         arg = arg ? "#{m[:rest]} #{arg}" : m[:rest]
       end
@@ -335,6 +346,17 @@ module Rvim
       out
     end
 
+    # The pre-ExRange representations, kept because callers and tests
+    # pattern-match on them: '%' => :whole, "'<,'>" => :visual,
+    # 'N' / 'N,M' => [N, M]. Returns nil for anything richer.
+    def self.legacy_range(token)
+      return :whole if token == '%'
+      return :visual if token == "'<,'>"
+      return parse_range(token) if token.match?(/\A\d+(?:,\d+)?\z/)
+
+      nil
+    end
+
     def self.parse_range(token)
       return :current if token.nil? || token.empty?
       return :whole if token == '%'
@@ -443,7 +465,11 @@ module Rvim
         editor.split_vertical
       when :goto
         last = editor.buffer_of_lines.size - 1
-        target = (parsed.line_number - 1).clamp(0, last)
+        target = if parsed.line_number
+                   (parsed.line_number - 1).clamp(0, last)
+                 else
+                   resolve_sub_range(editor, parsed.range).last
+                 end
         editor.push_jump
         editor.instance_variable_set(:@line_index, target)
         editor.send(:snap_to_visible)
@@ -722,6 +748,8 @@ module Rvim
           editor.status_message = "E492: Not an editor command: #{parsed.verb}"
         end
       end
+    rescue Rvim::ExRange::Error => e
+      editor.status_message = e.message
     end
 
     MAP_MODIFIER_RE = /\A<(silent|unique|buffer|expr|nowait|script)>\s+/i.freeze
@@ -847,11 +875,24 @@ module Rvim
       editor.insert_lines_after(target, lines)
     end
 
+    # Destination of :move / :copy as a 1-based line number (0 = above
+    # the first line), or nil after reporting an invalid address.
+    def self.resolve_destination(editor, arg)
+      addr = Rvim::ExRange.parse_address(arg.to_s)
+      unless addr
+        editor.status_message = 'E14: Invalid address'
+        return nil
+      end
+      (Rvim::ExRange.resolve_address(editor, addr) + 1).clamp(0, editor.buffer_of_lines.size)
+    end
+
     def self.execute_move(editor, parsed)
-      start_line, end_line = resolve_range_default_current(editor, parsed)
-      target = parsed.arg.to_i
-      last = editor.buffer_of_lines.size - 1
-      target = target.clamp(0, last + 1)
+      start_line, end_line = parsed.range ? resolve_sub_range(editor, parsed.range) : [editor.line_index] * 2
+      target = resolve_destination(editor, parsed.arg) or return
+      if target > start_line && target <= end_line
+        editor.status_message = 'E134: Cannot move a range of lines into itself'
+        return
+      end
 
       moving = editor.buffer_of_lines[start_line..end_line].map(&:dup)
       # Remove from original position
@@ -866,10 +907,8 @@ module Rvim
     end
 
     def self.execute_copy(editor, parsed)
-      start_line, end_line = resolve_range_default_current(editor, parsed)
-      target = parsed.arg.to_i
-      last = editor.buffer_of_lines.size - 1
-      target = target.clamp(0, last + 1)
+      start_line, end_line = parsed.range ? resolve_sub_range(editor, parsed.range) : [editor.line_index] * 2
+      target = resolve_destination(editor, parsed.arg) or return
 
       copied = editor.buffer_of_lines[start_line..end_line].map(&:dup)
       editor.buffer_of_lines.insert(target, *copied)
@@ -2420,13 +2459,14 @@ module Rvim
       args = parsed.arg.to_s
       if uc.callback
         fargs = args.split(/\s+/).reject(&:empty?)
+        line1, line2 = parsed.range ? resolve_sub_range(editor, parsed.range).map { |i| i + 1 } : [0, 0]
         opts = {
           'name'  => uc.name,
           'args'  => args,
           'fargs' => fargs,
           'bang'  => parsed.bang ? true : false,
-          'line1' => parsed.range&.first || 0,
-          'line2' => parsed.range&.last  || 0,
+          'line1' => line1,
+          'line2' => line2,
           'range' => parsed.range ? 2 : 0,
           'count' => -1,
           'mods'  => '',
@@ -2757,7 +2797,9 @@ module Rvim
         end
       when Array
         a, b = range
-        [(a - 1).clamp(0, last), (b - 1).clamp(0, last)]
+        [(a - 1).clamp(0, last), (b - 1).clamp(0, last)].minmax # vim swaps a backwards range
+      when Rvim::ExRange
+        range.resolve(editor)
       else
         [editor.line_index, editor.line_index]
       end

@@ -6467,7 +6467,8 @@ module Rvim
         else
           [@line_index, @line_index]
         end
-      when Array then [range[0] - 1, range[1] - 1]
+      when Array then [range[0] - 1, range[1] - 1].minmax
+      when Rvim::ExRange then range.resolve(self)
       when Hash
         first = ex_addr_to_index(range[:start]) || @line_index
         last = ex_addr_to_index(range[:end]) || first
