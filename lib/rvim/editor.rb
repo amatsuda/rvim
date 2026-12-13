@@ -4730,6 +4730,14 @@ module Rvim
       update(key)
     end
 
+    # Feed one typed character as if it came from the terminal, resolving
+    # its Reline binding for the current mode. A Key with a nil method
+    # symbol is silently dropped (or raises) inside Reline, so anything
+    # that replays keys (:normal, nvim_feedkeys) must go through here.
+    def feed_key(ch)
+      dispatch_synthesized_key(ch)
+    end
+
     private def synthesize_key(ch)
       sym = nil
       bytes = ch.bytes

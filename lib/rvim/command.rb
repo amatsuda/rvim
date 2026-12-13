@@ -32,6 +32,10 @@ module Rvim
       \z
     /x.freeze
 
+    # :g[lobal][!] / :v[global] followed by a pattern delimiter (any
+    # non-word, non-blank char other than " and |, like vim).
+    GLOBAL_RE = /\A(?<verb>g(?:l(?:o(?:b(?:al?)?)?)?)?|v(?:g(?:l(?:o(?:b(?:al?)?)?)?)?)?)(?<bang>!)?(?=(?<delim>[^\w\s"|]))/.freeze
+
     def self.parse(input)
       str = input.to_s.dup
       str = str[1..] if str.start_with?(':')
@@ -53,6 +57,18 @@ module Rvim
           return Parsed.new(verb: :goto, arg: nil, bang: false, line_number: nil, range: legacy_range(token) || range_obj)
         end
         pre_range = legacy_range(token) || range_obj
+      end
+
+      if (m = GLOBAL_RE.match(str))
+        pattern, pos = Rvim::ExRange.scan_pattern(str, m[0].length + 1, m[:delim])
+        return Parsed.new(
+          verb: :global,
+          range: pre_range || :whole,
+          sub: { pattern: pattern },
+          arg: str[pos..].to_s.strip,
+          bang: m[:verb].start_with?('v') || !m[:bang].nil?,
+          line_number: nil,
+        )
       end
 
       if (m = SUBSTITUTE_RE.match(str))
@@ -476,6 +492,8 @@ module Rvim
         editor.instance_variable_set(:@byte_pointer, 0)
       when :sub
         execute_substitute(editor, parsed)
+      when :global
+        execute_global(editor, parsed)
       when :source
         if parsed.arg.nil? || parsed.arg.empty?
           editor.status_message = 'E471: Argument required'
@@ -1984,6 +2002,70 @@ module Rvim
     # We don't implement remap-aware vs no-remap distinctly (the `!`):
     # the editor's update path already routes through mappings for
     # normal mode, and previewer use cases don't depend on the bang.
+    # :g/pat/cmd — mark every line in range that matches (or, with ! / :v,
+    # doesn't), then run cmd with the cursor on each marked line that
+    # still exists. Lines are tracked by String identity so deletions and
+    # insertions made by earlier iterations don't shift later targets.
+    def self.execute_global(editor, parsed)
+      if editor.instance_variable_get(:@rvim_in_global)
+        editor.status_message = 'E147: Cannot do :global recursive'
+        return
+      end
+
+      pattern = parsed.sub[:pattern].to_s
+      pattern = editor.instance_variable_get(:@search_pattern).to_s if pattern.empty?
+      if pattern.empty?
+        editor.status_message = 'E35: No previous regular expression'
+        return
+      end
+      re = Rvim::Search.compile(pattern, ignorecase: effective_sub_ignorecase(editor, pattern))
+      unless re
+        editor.status_message = "E383: Invalid search string: #{pattern}"
+        return
+      end
+      editor.instance_variable_set(:@search_pattern, pattern)
+
+      invert = parsed.bang
+      start_line, end_line = resolve_sub_range(editor, parsed.range)
+      buf_lines = editor.buffer_of_lines
+      marked = (start_line..end_line).select { |i| re.match?(buf_lines[i].to_s) != invert }
+      if marked.empty?
+        editor.status_message = invert ? "Pattern found in every line: #{pattern}" : "E486: Pattern not found: #{pattern}"
+        return
+      end
+
+      cmd = parsed.arg.to_s
+      if cmd.empty? || %w[p print # nu number l list].include?(cmd)
+        width = buf_lines.size.to_s.length
+        editor.show_list(marked.map { |i| format("%#{width}d %s", i + 1, buf_lines[i]) })
+        return
+      end
+
+      targets = marked.map { |i| buf_lines[i] }
+      buffer = editor.current_buffer
+      editor.instance_variable_set(:@rvim_in_global, true)
+      hint = 0
+      begin
+        targets.each do |obj|
+          break unless editor.current_buffer.equal?(buffer)
+
+          lines = editor.buffer_of_lines
+          # Search forward from the previous hit first (the common case
+          # for :g/x/d and :g/x/s//y/), falling back to a full scan.
+          idx = (hint...lines.size).find { |i| lines[i].equal?(obj) } ||
+                (0...[hint, lines.size].min).find { |i| lines[i].equal?(obj) }
+          next unless idx
+
+          hint = idx
+          editor.instance_variable_set(:@line_index, idx)
+          editor.instance_variable_set(:@byte_pointer, 0)
+          execute(editor, parse(cmd))
+        end
+      ensure
+        editor.instance_variable_set(:@rvim_in_global, false)
+      end
+    end
+
     def self.execute_normal(editor, parsed)
       keys = parsed.arg.to_s
       return if keys.empty?
@@ -1996,8 +2078,9 @@ module Rvim
       cfg.editing_mode = :vi_command if saved_mode != :vi_command
       begin
         keys.each_char do |ch|
-          editor.update(Reline::Key.new(ch, nil, false))
+          editor.feed_key(ch)
         end
+        editor.feed_key("\e") if editor.editing_mode_label != :vi_command
       ensure
         cfg.editing_mode = saved_mode if saved_mode != :vi_command
       end

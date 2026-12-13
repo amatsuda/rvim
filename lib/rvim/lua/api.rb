@@ -722,7 +722,7 @@ module Rvim
           # as their constituent bytes (matches what Reline delivers
           # for real typed input).
           str.each_char do |ch|
-            editor.update(Reline::Key.new(ch, nil, false))
+            editor.feed_key(ch)
           end
         end
       end
