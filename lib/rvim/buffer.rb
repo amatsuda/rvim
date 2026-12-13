@@ -128,7 +128,8 @@ module Rvim
       return false unless @filepath && File.exist?(@filepath)
       return false if @mtime.nil?
 
-      File.mtime(@filepath) > @mtime
+      # != rather than >: a checkout can also move the mtime backwards.
+      File.mtime(@filepath) != @mtime
     end
 
     def reload(encoding: Encoding::UTF_8)

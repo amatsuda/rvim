@@ -4185,6 +4185,12 @@ module Rvim
       File.binwrite(target, content)
       @filepath = target
       @modified = false
+      # Re-baseline the on-disk timestamp; otherwise every later write
+      # (and autoread) would think the file changed behind our back.
+      if @current_buffer
+        @current_buffer.filepath = target
+        @current_buffer.mtime = File.mtime(target)
+      end
       # New baseline — subsequent undos that land back here should
       # keep @modified false rather than flip it true.
       @current_buffer.clean_snapshot = @buffer_of_lines.map(&:dup) if @current_buffer

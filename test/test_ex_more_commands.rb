@@ -99,7 +99,9 @@ class TestExMoreCommands < Test::Unit::TestCase
     ex(':update')
     assert_equal "external\n", File.read(path)
     @editor.modified = true
-    ex(':update')
+    # The file changed on disk meanwhile, so a plain :update is refused
+    # (W12); ! overrides.
+    ex(':update!')
     assert_equal "a\n", File.read(path)
   end
 
@@ -299,5 +301,65 @@ class TestExMoreCommands < Test::Unit::TestCase
     assert_equal :redo, Rvim::Command.parse(':red').verb
     assert_equal :keepjumps, Rvim::Command.parse(':keepjumps normal gg').verb
     assert_equal :map, Rvim::Command.parse(':map a b').verb
+  end
+end
+
+class TestWriteSafety < Test::Unit::TestCase
+  def setup
+    @editor = Rvim::Editor.new(Reline.core.config)
+    @dir = Dir.mktmpdir
+    @path = File.join(@dir, 'f.txt')
+    File.write(@path, "a\n")
+    @editor.open(@path)
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir)
+  end
+
+  def ex(str)
+    Rvim::Command.execute(@editor, Rvim::Command.parse(str))
+  end
+
+  def touch_externally(content)
+    File.write(@path, content)
+    t = Time.now + 5
+    File.utime(t, t, @path)
+  end
+
+  def test_repeated_writes_are_not_flagged_as_external_changes
+    @editor.buffer_of_lines[0] = +'b'
+    @editor.modified = true
+    ex(':w')
+    @editor.buffer_of_lines[0] = +'c'
+    @editor.modified = true
+    ex(':w')
+    assert_equal "c\n", File.read(@path)
+    assert_false @editor.current_buffer.file_changed_externally?
+  end
+
+  def test_refuses_to_clobber_external_change
+    touch_externally("from git\n")
+    @editor.buffer_of_lines[0] = +'mine'
+    @editor.modified = true
+    ex(':w')
+    assert_equal "from git\n", File.read(@path)
+    assert_match(/W12/, @editor.status_message)
+    ex(':w!')
+    assert_equal "mine\n", File.read(@path)
+  end
+
+  def test_wq_does_not_quit_when_write_refused
+    touch_externally("from git\n")
+    @editor.modified = true
+    ex(':wq')
+    assert_false @editor.quit?
+    assert_match(/W12/, @editor.status_message)
+  end
+
+  def test_wq_quits_after_successful_write
+    @editor.modified = true
+    ex(':wq')
+    assert_true @editor.quit?
   end
 end

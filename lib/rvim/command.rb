@@ -408,13 +408,12 @@ module Rvim
       when :qa
         execute_quit_all(editor, parsed)
       when :wq
-        execute_write(editor, parsed)
-        execute_quit(editor, parsed)
+        execute_quit(editor, parsed) if execute_write(editor, parsed)
       when :cq
         editor.quit!(exit_code: 1)
       when :xit
-        execute_write(editor, parsed) if editor.modified || (parsed.arg && !parsed.arg.empty?)
-        execute_quit(editor, parsed) unless editor.modified
+        written = !(editor.modified || (parsed.arg && !parsed.arg.empty?)) || execute_write(editor, parsed)
+        execute_quit(editor, parsed) if written
       when :update
         execute_write(editor, parsed) if editor.modified
       when :wall
@@ -2676,6 +2675,7 @@ module Rvim
     end
 
     # :[range]w[rite][!] [file]   :w >> file   :[range]w !cmd
+    # Returns true when the write happened.
     def self.execute_write(editor, parsed)
       arg = parsed.arg.to_s.strip
       lines = editor.buffer_of_lines
@@ -2687,7 +2687,7 @@ module Rvim
                                        shell: editor.settings.get(:shell), shellcmdflag: editor.settings.get(:shellcmdflag))
         output = (result.stdout.to_s + result.stderr.to_s).split("\n")
         editor.show_list(output) unless output.empty?
-        return
+        return result.status.success?
       end
 
       append = false
@@ -2698,14 +2698,21 @@ module Rvim
       target = arg.empty? ? editor.filepath : File.expand_path(arg)
       if target.nil?
         editor.status_message = 'E32: No file name'
-        return
+        return false
       end
 
       own_file = editor.filepath && File.expand_path(editor.filepath) == File.expand_path(target)
       if append
         editor.write_to(target, lines: lines, append: true)
         editor.status_message = "\"#{arg.empty? ? editor.filepath : arg}\" #{lines.size}L appended"
-        return
+        return true
+      end
+
+      if own_file && !parsed.bang && editor.current_buffer&.file_changed_externally?
+        # Something else (git, another editor, a formatter) rewrote the
+        # file since we read it; writing now would silently discard it.
+        editor.status_message = "W12: \"#{editor.filepath}\" has changed since reading it (add ! to overwrite, :e! to reload)"
+        return false
       end
 
       if own_file && !parsed.range
@@ -2716,14 +2723,16 @@ module Rvim
       else
         if File.exist?(target) && !parsed.bang && !own_file
           editor.status_message = 'E13: File exists (add ! to override)'
-          return
+          return false
         end
         editor.write_to(target, lines: lines)
       end
       shown = arg.empty? ? editor.filepath : arg
       editor.status_message = "\"#{shown}\" #{lines.size}L, #{lines.sum { |l| l.bytesize + 1 }}B written"
+      true
     rescue SystemCallError, IOError => e
       editor.status_message = "E212: Can't open file for writing: #{e.message}"
+      false
     end
 
     # :sav[eas][!] {file} — write to {file} and make it the buffer's file.
