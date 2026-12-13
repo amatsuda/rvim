@@ -109,6 +109,12 @@ class TestOperatorMotions < Test::Unit::TestCase
     assert_equal [''], run_keys('d}', ['abc'])
   end
 
+  def test_failed_vertical_motion_cancels_operator
+    assert_equal %w[a b], run_keys('dj', %w[a b], line: 1)
+    assert_equal %w[a b], run_keys('dk', %w[a b])
+    assert_equal %w[a b], run_keys('>j', %w[a b], line: 1)
+  end
+
   # -- shift operators ------------------------------------------------------
 
   def test_shift_with_motions

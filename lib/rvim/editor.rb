@@ -6845,6 +6845,7 @@ module Rvim
 
     # Operators that always act on whole lines, whatever the motion.
     LINEWISE_OPERATORS = %i[shift_right shift_left].freeze
+    VERTICAL_MOTION_CHARS = %W[j k + - \r].freeze
     # Exclusive motions subject to vim's "exclusive-linewise" rule.
     PARAGRAPH_MOTION_CHARS = %w[{ } ( )].freeze
 
@@ -6869,6 +6870,10 @@ module Rvim
       end
 
       post = [@line_index, @byte_pointer]
+      # A vertical motion that couldn't move (j on the last line, k on
+      # the first) fails, and so does the operator: vim deletes nothing.
+      return if VERTICAL_MOTION_CHARS.include?(ch) && post[0] == pre[0]
+
       # Vim special case: "dw" on the last word of the line deletes
       # through end-of-line (advance_word_start flags the fallback).
       inclusive = true if @rvim_word_motion_eol
