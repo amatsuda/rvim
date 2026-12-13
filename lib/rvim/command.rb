@@ -10,18 +10,6 @@ module Rvim
     # valid value characters.
     SET_TOKEN_RE = /\A(no)?(\w+)(?:=(.+))?\??\z/
 
-    SUBSTITUTE_RE = %r{
-      \A
-      (?<range>%|\d+(?:,\d+)?|'<,'>)?
-      s/
-      (?<pat>(?:\\.|[^/])*)
-      /
-      (?<rep>(?:\\.|[^/])*)
-      /?
-      (?<flags>[gi]*)?
-      \z
-    }x
-
     FILTER_RE = /\A(?<range>%|\d+(?:,\d+)?|'<,'>)?!(?<cmd>.*)\z/.freeze
 
     SORT_RE = /\A
@@ -71,20 +59,8 @@ module Rvim
         )
       end
 
-      if (m = SUBSTITUTE_RE.match(str))
-        return Parsed.new(
-          verb: :sub,
-          range: pre_range || parse_range(m[:range]),
-          sub: {
-            pattern: m[:pat],
-            replacement: m[:rep],
-            global: m[:flags].to_s.include?('g'),
-            ignorecase: m[:flags].to_s.include?('i'),
-          },
-          arg: nil,
-          bang: false,
-          line_number: nil,
-        )
+      if (sub = Rvim::Substitute.parse(str))
+        return Parsed.new(verb: :sub, range: pre_range || :current, sub: sub, arg: nil, bang: false, line_number: nil)
       end
 
       if (m = FILTER_RE.match(str))
@@ -491,7 +467,7 @@ module Rvim
         editor.send(:snap_to_visible)
         editor.instance_variable_set(:@byte_pointer, 0)
       when :sub
-        execute_substitute(editor, parsed)
+        Rvim::Substitute.execute(editor, parsed)
       when :global
         execute_global(editor, parsed)
       when :source
@@ -2807,45 +2783,6 @@ module Rvim
       return true if editor.modified
 
       editor.buffers.values.any?(&:modified)
-    end
-
-    def self.execute_substitute(editor, parsed)
-      sub = parsed.sub
-      pattern_ic = sub[:ignorecase] || effective_sub_ignorecase(editor, sub[:pattern])
-      pattern = compile_sub_pattern(sub[:pattern], ignorecase: pattern_ic)
-      unless pattern
-        editor.status_message = "E383: Invalid search string: #{sub[:pattern]}"
-        return
-      end
-
-      replacement = sub[:replacement].to_s.gsub(/\\\//, '/')
-      global = sub[:global]
-      start_line, end_line = resolve_sub_range(editor, parsed.range)
-
-      count = 0
-      lines = 0
-      (start_line..end_line).each do |i|
-        line = editor.buffer_of_lines[i]
-        new_line, n = if global
-                        gsub = line.gsub(pattern) { count += 1; replacement }
-                        [gsub, count]
-                      else
-                        replaced = false
-                        s = line.sub(pattern) do
-                          replaced = true
-                          count += 1
-                          replacement
-                        end
-                        [s, replaced ? 1 : 0]
-                      end
-        if new_line != line
-          editor.buffer_of_lines[i] = new_line
-          lines += 1
-          editor.modified = true
-        end
-        _ = n
-      end
-      editor.status_message = "#{count} substitution#{count == 1 ? '' : 's'} on #{lines} line#{lines == 1 ? '' : 's'}"
     end
 
     def self.compile_sub_pattern(str, ignorecase: false)
