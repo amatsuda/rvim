@@ -93,7 +93,9 @@ module Rvim
       return 0 if buffer.empty?
 
       li = line_index + 1
-      # Skip remaining non-blank lines after current.
+      # Starting on (or just above) a run of blank lines: skip it first,
+      # so `}` from a separator moves past the next paragraph.
+      li += 1 while li < buffer.size && blank?(buffer[li]) && blank?(buffer[line_index])
       while li < buffer.size
         return li if blank?(buffer[li])
 
@@ -107,6 +109,7 @@ module Rvim
       return 0 if buffer.empty?
 
       li = line_index - 1
+      li -= 1 while li >= 0 && blank?(buffer[li]) && blank?(buffer[line_index])
       while li >= 0
         return li if blank?(buffer[li])
 

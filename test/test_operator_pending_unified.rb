@@ -24,17 +24,21 @@ class TestOperatorPendingUnified < Test::Unit::TestCase
     end
   end
 
+  # `}` is exclusive; ending in column 0 of the blank line makes it
+  # linewise over the paragraph only (:help exclusive-linewise), so the
+  # separator line survives — `dap` is what removes both.
   def test_d_brace_forward_deletes_paragraph_linewise
     setup_buffer('hello', '', 'world')
     send_keys('d', '}')
-    assert_equal ['world'], @editor.buffer_of_lines
+    assert_equal ['', 'world'], @editor.buffer_of_lines
   end
 
   def test_c_brace_backward_changes_paragraph
     setup_buffer('a', '', 'b', '', 'c', line_index: 4)
     send_keys('c', '{')
-    # Buffer keeps a placeholder empty line where the changed range was.
-    refute_equal 'c', @editor.buffer_of_lines.last
+    # `{` from column 0 is exclusive of the cursor line, so only the blank
+    # line above is changed (linewise); 'c' itself is untouched.
+    assert_equal ['a', '', 'b', '', 'c'], @editor.buffer_of_lines
     assert_equal :vi_insert, @editor.editing_mode_label
   end
 
@@ -114,8 +118,8 @@ class TestOperatorPendingUnified < Test::Unit::TestCase
   def test_d_paragraph_backward_from_middle
     setup_buffer('a', 'b', '', 'c', line_index: 3, byte_pointer: 0)
     send_keys('d', '{')
-    refute_includes @editor.buffer_of_lines, 'c'
-    assert_includes @editor.buffer_of_lines, 'b'
+    # Exclusive of the cursor line: just the blank line goes.
+    assert_equal %w[a b c], @editor.buffer_of_lines
   end
 
   def test_undo_after_unified_operator
@@ -124,7 +128,7 @@ class TestOperatorPendingUnified < Test::Unit::TestCase
     buf.lines = @editor.buffer_of_lines
     @editor.instance_variable_set(:@current_buffer, buf)
     send_keys('d', '}')
-    assert_equal ['world'], @editor.buffer_of_lines
+    assert_equal ['', 'world'], @editor.buffer_of_lines
     send_keys('u')
     assert_equal ['hello', '', 'world'], @editor.buffer_of_lines
   end

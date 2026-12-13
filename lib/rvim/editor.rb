@@ -1735,11 +1735,17 @@ module Rvim
     private def rvim_paragraph_forward(key, arg: 1)
       arg.times do
         target_line = Rvim::TextMotion.next_paragraph(@buffer_of_lines, @line_index)
-        break if target_line == @line_index
+        last = @buffer_of_lines[target_line].to_s
+        # No blank line ahead: like vim, stop on the LAST character of
+        # the buffer rather than column 0 of the last line.
+        target_byte = if Rvim::TextMotion.blank?(last) then 0
+                      else last.bytesize - Reline::Unicode.get_prev_mbchar_size(last, last.bytesize)
+                      end
+        break if [target_line, target_byte] == [@line_index, @byte_pointer]
 
         push_jump
         @line_index = target_line
-        @byte_pointer = 0
+        @byte_pointer = target_byte
       end
     end
 
@@ -4392,23 +4398,9 @@ module Rvim
           super
           return
         when :dispatch_motion
-          pre = [@line_index, @byte_pointer]
           op = @rvim_pending_op
           @rvim_pending_op = nil
-          inclusive = inclusive_motion_key?(key)
-          hint_linewise = linewise_motion?(key)
-          @rvim_word_motion_eol = false
-          dispatch_motion_for_op(key)
-          post = [@line_index, @byte_pointer]
-          # Vim special case: "dw" on the last word of the line
-          # deletes through end-of-line. advance_word_start sets
-          # @rvim_word_motion_eol when it falls back to the last-char
-          # position because no next word exists. Upgrade to inclusive
-          # so the trailing char is consumed too.
-          inclusive = true if @rvim_word_motion_eol
-          @rvim_word_motion_eol = false
-          kind = hint_linewise ? :line : :char
-          apply_op_to_range(op, pre, post, kind: kind, inclusive: inclusive)
+          run_operator_motion(op, key)
           # We bypass Reline's input_key, so push undo manually when the
           # operator mutated the buffer. Yank doesn't change the buffer
           # but the snapshot still gets compared, so this is uniform.
@@ -4802,6 +4794,10 @@ module Rvim
               when Array then result.first
               end
       end
+      # Mirror Reline::KeyStroke#expand: a single character with no
+      # binding arrives as :ed_insert. A nil symbol instead makes Reline
+      # raise TypeError from respond_to?(nil).
+      sym ||= :ed_insert if ch.length == 1
       Reline::Key.new(ch, sym, false)
     end
 
@@ -5201,6 +5197,9 @@ module Rvim
         Rvim::Operations.yank(self, sel)
       when :vi_comment_confirm
         Rvim::Operations.toggle_comment(self, sel)
+        @modified = true
+      when :rvim_shift_right_confirm, :rvim_shift_left_confirm
+        Rvim::Operations.shift_range(self, sel.start_line, sel.end_line, @vi_waiting_operator == :rvim_shift_right_confirm ? 1 : -1)
         @modified = true
       end
     end
@@ -6693,13 +6692,13 @@ module Rvim
       apply_case_to_range(kind, sel)
     end
 
-    INCLUSIVE_MOTION_CHARS = %w[$ e E f F t T %].freeze
+    INCLUSIVE_MOTION_CHARS = %w[$ e E f t %].freeze
 
     private def inclusive_motion_key?(key)
       INCLUSIVE_MOTION_CHARS.include?(key.char)
     end
 
-    LINEWISE_MOTION_CHARS = %w[j k G H M L { } ( )].freeze
+    LINEWISE_MOTION_CHARS = %w[j k G H M L + - _].freeze
     LINEWISE_CTRL_BYTES = [0x04, 0x15].freeze # Ctrl-D, Ctrl-U
 
     private def linewise_motion?(key)
@@ -6744,6 +6743,8 @@ module Rvim
                                when :change then :vi_change_meta_confirm
                                when :yank then :vi_yank_confirm
                                when :comment then :vi_comment_confirm
+                               when :shift_right then :rvim_shift_right_confirm
+                               when :shift_left then :rvim_shift_left_confirm
                                end
         @rvim_text_object_pending = ch_str == 'a' ? :around : :inner
         @rvim_pending_op = nil
@@ -6765,7 +6766,9 @@ module Rvim
     # @vi_arg or our pending-op count.
     private def dispatch_motion_for_op(key)
       sym = key.method_symbol || synthesize_key(key.char.is_a?(Integer) ? key.char.chr : key.char.to_s).method_symbol
-      return unless sym
+      # An unbound key (:ed_insert) isn't a motion: cancel the operator
+      # like vim does instead of feeding the Key to ed_insert (crash).
+      return false if sym.nil? || sym == :ed_insert || !respond_to?(sym, true)
 
       count = @vi_arg && @vi_arg > 0 ? @vi_arg : @rvim_pending_op_count
       @vi_arg = nil
@@ -6775,8 +6778,10 @@ module Rvim
       else
         send(sym, key, arg: count)
       end
+      true
     rescue ArgumentError
       send(sym, key) # fallback for methods that take only key
+      true
     end
 
     private def pending_op_doubled_key?(ch_str)
@@ -6785,13 +6790,101 @@ module Rvim
       when :change then ch_str == 'c'
       when :yank then ch_str == 'y'
       when :comment then ch_str == 'c'
+      when :shift_right then ch_str == '>'
+      when :shift_left then ch_str == '<'
       else false
       end
     end
 
+    # Operators that always act on whole lines, whatever the motion.
+    LINEWISE_OPERATORS = %i[shift_right shift_left].freeze
+    # Exclusive motions subject to vim's "exclusive-linewise" rule.
+    PARAGRAPH_MOTION_CHARS = %w[{ } ( )].freeze
 
-    private def apply_op_to_range(op, pre, post, kind:, inclusive: false)
-      if pre == post && kind == :char
+    # Apply pending operator +op+ over the motion in +key+.
+    private def run_operator_motion(op, key)
+      ch = key.char.is_a?(Integer) ? key.char.chr : key.char.to_s
+      return if op == :change && (ch == 'w' || ch == 'W') && change_word(ch == 'W')
+
+      pre = [@line_index, @byte_pointer]
+      inclusive = inclusive_motion_key?(key)
+      linewise = linewise_motion?(key) || LINEWISE_OPERATORS.include?(op)
+      @rvim_word_motion_eol = false
+      waiting_before = @waiting_proc
+      return unless dispatch_motion_for_op(key)
+
+      if @waiting_proc && !@waiting_proc.equal?(waiting_before)
+        # f/t/F/T, '/`, g… need one more key. Finish the operator once
+        # that key has moved the cursor instead of applying it now to a
+        # cursor that hasn't moved (which made dt) / df, / dgg no-ops).
+        defer_operator(op, pre, ch, linewise)
+        return
+      end
+
+      post = [@line_index, @byte_pointer]
+      # Vim special case: "dw" on the last word of the line deletes
+      # through end-of-line (advance_word_start flags the fallback).
+      inclusive = true if @rvim_word_motion_eol
+      @rvim_word_motion_eol = false
+      apply_op_to_range(op, pre, post, kind: linewise ? :line : :char, inclusive: inclusive, motion: ch)
+    end
+
+    private def defer_operator(op, pre, first_ch, linewise)
+      inner = @waiting_proc
+      @waiting_proc = lambda do |k, sym|
+        @waiting_proc = nil
+        inner.arity == 1 ? inner.call(k) : inner.call(k, sym)
+        second = k.is_a?(Integer) ? k.chr : k.to_s
+        if @waiting_proc
+          # Another prefix level (rare) — chain again.
+          defer_operator(op, pre, first_ch, linewise)
+          next
+        end
+        post = [@line_index, @byte_pointer]
+        inclusive = false
+        case first_ch
+        when 'f', 't' then inclusive = true
+        when "'" then linewise = true
+        when 'g'
+          case second
+          when 'g', 'j', 'k' then linewise = true
+          when 'e', 'E', '_' then inclusive = true
+          end
+        end
+        # A motion that found nothing (fx with no x) cancels the operator.
+        next if post == pre && !(first_ch == 'g' && second == 'g')
+
+        apply_op_to_range(op, pre, post, kind: linewise ? :line : :char, inclusive: inclusive)
+      end
+    end
+
+    # vim's "cw" / "cW" special case: on a non-blank, change to the end
+    # of the word (like "ce") rather than through the following blanks.
+    # Returns false when the special case doesn't apply.
+    private def change_word(big)
+      line = current_line
+      chars = line.byteslice(@byte_pointer..).to_s.each_char.first(2)
+      return false if chars.empty? || chars[0].match?(/\s/)
+
+      count = @vi_arg && @vi_arg > 0 ? @vi_arg : @rvim_pending_op_count
+      @vi_arg = nil
+      pre = [@line_index, @byte_pointer]
+      at_word_end = chars[1].nil? || chars[1].match?(/\s/) || (!big && cw_word_class(chars[0]) != cw_word_class(chars[1]))
+      remaining = at_word_end ? count - 1 : count
+      if remaining.positive?
+        sym = big ? :vi_end_big_word : :vi_end_word
+        send(sym, Reline::Key.new(big ? 'E' : 'e', sym, false), arg: remaining)
+      end
+      apply_op_to_range(:change, pre, [@line_index, @byte_pointer], kind: :char, inclusive: true, single_char_ok: true)
+      true
+    end
+
+    private def cw_word_class(ch)
+      ch.match?(/[[:word:]]/) ? :word : :punct
+    end
+
+    private def apply_op_to_range(op, pre, post, kind:, inclusive: false, motion: nil, single_char_ok: false)
+      if pre == post && kind == :char && !single_char_ok
         # No motion happened (e.g. `dl` at end of line) — nothing to do.
         return
       end
@@ -6799,16 +6892,35 @@ module Rvim
       forward = (pre <=> post) <= 0
       start_pos, end_pos = forward ? [pre, post] : [post, pre]
 
+      if kind == :char && PARAGRAPH_MOTION_CHARS.include?(motion)
+        end_line_text = @buffer_of_lines[end_pos[0]].to_s
+        if forward && end_pos[0] == @buffer_of_lines.size - 1 && !end_line_text.strip.empty?
+          # `}` ran into the end of the buffer: include the last char.
+          inclusive = true
+        elsif end_pos[1].zero? && end_pos[0] > start_pos[0]
+          # :help exclusive-linewise — an exclusive motion ending in
+          # column 0 stops at the end of the previous line, and becomes
+          # linewise when it started at or before the first non-blank.
+          first_nonblank = @buffer_of_lines[start_pos[0]].to_s[/\A\s*/].bytesize
+          if start_pos[1] <= first_nonblank
+            apply_op_linewise(op, start_pos[0], end_pos[0] - 1)
+            return
+          end
+          prev = @buffer_of_lines[end_pos[0] - 1].to_s
+          end_pos = [end_pos[0] - 1, prev.bytesize]
+        end
+      end
+
       if kind == :line
         apply_op_linewise(op, start_pos[0], end_pos[0])
         return
       end
 
-      # Charwise: forward motions are exclusive of the endpoint unless the
-      # motion key was inclusive (e/E/$/f/t).
-      if forward && !inclusive
-        end_pos = predecessor_position(end_pos)
-      end
+      # Charwise motions are exclusive of their far end unless the motion
+      # is inclusive (e E $ f t % ge). For a backward motion the far end
+      # is the cursor itself, so `dh` / `db` / `d0` / `dF` leave the
+      # character under the cursor alone.
+      end_pos = predecessor_position(end_pos) unless inclusive
       return if end_pos.nil? || (start_pos <=> end_pos) > 0
 
       sel = Rvim::Selection.from(:char, start_pos, end_pos, @buffer_of_lines)
@@ -6828,6 +6940,9 @@ module Rvim
 
     private def run_operator_on_selection(op, sel)
       case op
+      when :shift_right, :shift_left
+        Rvim::Operations.shift_range(self, sel.start_line, sel.end_line, op == :shift_right ? 1 : -1)
+        @modified = true
       when :delete
         Rvim::Operations.delete(self, sel)
         @modified = true
@@ -6850,9 +6965,7 @@ module Rvim
       # Forward motions are exclusive of the endpoint by default (matches `dw`):
       # pull `end_pos` back one byte. Inclusive motions (`$`, `e`, `f`, `t`)
       # keep the endpoint.
-      if forward && !inclusive
-        end_pos = predecessor_position(end_pos)
-      end
+      end_pos = predecessor_position(end_pos) unless inclusive
       return if end_pos.nil? || (start_pos <=> end_pos) > 0
 
       sel = Rvim::Selection.from(:char, start_pos, end_pos, @buffer_of_lines)
@@ -6862,7 +6975,9 @@ module Rvim
     private def predecessor_position(pos)
       li, bp = pos
       if bp > 0
-        [li, bp - 1]
+        line = @buffer_of_lines[li].to_s
+        size = Reline::Unicode.get_prev_mbchar_size(line, [bp, line.bytesize].min)
+        [li, bp - (size.positive? ? size : 1)]
       elsif li > 0
         prev_len = (@buffer_of_lines[li - 1] || '').bytesize
         [li - 1, [prev_len - 1, 0].max]
@@ -7012,24 +7127,14 @@ module Rvim
       @config.editing_mode = :vi_insert
     end
 
+    # `>{motion}` / `<{motion}` (and `>>` / `<<`) go through the generic
+    # operator-pending machinery, so motions and text objects work.
     private def rvim_shift_right_prefix(key, arg: 1)
-      count = arg
-      @waiting_proc = lambda do |key_for_proc, _sym|
-        @waiting_proc = nil
-        if key_for_proc == '>' || key_for_proc == '>'.ord
-          shift_lines_at_cursor(count, direction: :right)
-        end
-      end
+      enter_pending_op(:shift_right, arg)
     end
 
     private def rvim_shift_left_prefix(key, arg: 1)
-      count = arg
-      @waiting_proc = lambda do |key_for_proc, _sym|
-        @waiting_proc = nil
-        if key_for_proc == '<' || key_for_proc == '<'.ord
-          shift_lines_at_cursor(count, direction: :left)
-        end
-      end
+      enter_pending_op(:shift_left, arg)
     end
 
     private def shift_lines_at_cursor(count, direction:)
