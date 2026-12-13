@@ -4,8 +4,26 @@ module Rvim
   module Modeline
     # vim: set option=value option=value :   (set form)
     # vim: option=value option=value         (no-set form)
-    SET_FORM = /\b(?:vim|ex):\s*se?t?\s+(?<opts>.+?):/.freeze
-    PLAIN_FORM = /\b(?:vim|ex):\s*(?<opts>.+?)(?::|$)/.freeze
+    # vim only recognizes the marker at line start or after a blank, so
+    # prose like "see config.vim: ..." is not a modeline.
+    SET_FORM = /(?:\A|\s)(?:vim|ex):\s*se?t?\s+(?<opts>.+?):/.freeze
+    PLAIN_FORM = /(?:\A|\s)(?:vim|ex):\s*(?<opts>.+?)(?::|$)/.freeze
+
+    # A modeline is written by whoever authored the file, so it must not
+    # reach options that name programs to run, files/dirs to write or
+    # load, or expressions/functions to evaluate (vim: P_SECURE and
+    # P_MLE). Otherwise opening a crafted file and pressing K, =, gq,
+    # :make or :! runs attacker-chosen commands.
+    FORBIDDEN = %i[
+      shell shellcmdflag shellpipe shellredir keywordprg equalprg formatprg
+      makeprg grepprg cscopeprg
+      backupdir backupext directory undodir viewdir spellfile dictionary
+      thesaurus runtimepath helpfile viminfo viminfofile tags path cdpath
+      foldexpr foldtext formatexpr indentexpr includeexpr statusline tabline
+      titlestring statuscolumn printexpr printheader
+      omnifunc operatorfunc tagfunc quickfixtextfunc
+      modeline modelines exrc secure write writeany lsp_enabled
+    ].freeze
 
     def self.parse(line)
       m = SET_FORM.match(line) || PLAIN_FORM.match(line)
@@ -50,6 +68,7 @@ module Rvim
                   true
                 end
         next unless editor.settings.known?(name)
+        next if FORBIDDEN.include?(editor.settings.normalize(name))
 
         editor.settings.set(name, value, buffer: buffer)
       end
