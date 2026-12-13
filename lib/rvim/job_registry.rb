@@ -11,7 +11,12 @@ module Rvim
     def initialize(editor)
       @editor = editor
       @jobs = {} # id -> { job:, on_stdout:, on_stderr:, on_exit:, sent_exit: false }
+      # Exit codes of jobs already reaped by drain_all, so jobwait can
+      # still report them. Bounded; oldest entries are dropped first.
+      @exit_codes = {}
     end
+
+    EXIT_CODE_MEMORY = 256
 
     # Register a not-yet-started Job with optional callbacks. Each
     # callback is a Ruby callable matching NeoVim's jobstart shape:
@@ -78,7 +83,9 @@ module Rvim
       ids.map do |id|
         j = get(id)
         if j.nil?
-          -2 # never registered / already reaped
+          # Reaped (possibly by the pump inside this very loop) — report
+          # the remembered code; -2 only for ids we never ran.
+          @exit_codes.fetch(id, -2)
         elsif j.done?
           j.exit_status || 0
         else
@@ -118,6 +125,8 @@ module Rvim
       return unless job.done? && !entry[:sent_exit]
 
       entry[:sent_exit] = true
+      @exit_codes[job.id] = job.exit_status.to_i
+      @exit_codes.delete(@exit_codes.first[0]) while @exit_codes.size > EXIT_CODE_MEMORY
       invoke(entry[:on_exit], job.id, [job.exit_status.to_i], 'exit')
     end
 

@@ -125,4 +125,20 @@ class TestJobRegistry < Test::Unit::TestCase
     assert_nothing_raised { @registry.drain_all }
     assert_match(/boom/, @editor.status_message.to_s)
   end
+  
+  # jobwait used to return -2 ("unknown job") for a job that finished and
+  # was reaped by drain_all, which the wait loop itself triggers via the
+  # event-loop pump, so the real exit code depended on timing.
+  def test_wait_reports_exit_code_of_already_reaped_job
+    job = FakeJob.new
+    id = @registry.register(job)
+    job.finish!(3)
+    @registry.drain_all
+    assert_nil @registry.get(id), "precondition: entry reaped"
+    assert_equal [3], @registry.wait([id], 100)
+  end
+  
+  def test_wait_still_reports_unknown_ids
+    assert_equal [-2], @registry.wait([999_999], 10)
+  end
 end
