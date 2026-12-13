@@ -16,7 +16,49 @@ module Rvim
       when '<', '>' then bracket(editor, '<', '>', inclusive: inclusive)
       when 'p' then paragraph(editor, inclusive: inclusive)
       when 's' then sentence(editor, inclusive: inclusive)
+      when 't' then tag(editor, inclusive: inclusive)
       end
+    end
+
+    TAG_RE = %r{<(/?)([A-Za-z][\w:.-]*)(?:\s[^<>]*?)?(/?)>}m.freeze
+    VOID_TAGS = %w[area base br col embed hr img input link meta param source track wbr].freeze
+
+    # it / at: the innermost <tag>...</tag> pair around the cursor (may
+    # span lines). `it` is the content between the tags, `at` includes
+    # them. Self-closing and HTML void elements are ignored.
+    def tag(editor, inclusive:)
+      buffer = editor.buffer_of_lines
+      text = buffer.join("\n")
+      line_starts = [0]
+      buffer.each { |l| line_starts << line_starts.last + l.bytesize + 1 }
+      cursor = line_starts[editor.line_index] + editor.byte_pointer
+
+      pairs = []
+      stack = []
+      text.to_enum(:scan, TAG_RE).each do
+        m = Regexp.last_match
+        name = m[2].downcase
+        b = m.pre_match.bytesize
+        e = b + m[0].bytesize
+        next if !m[3].empty? || (m[1].empty? && VOID_TAGS.include?(name))
+
+        if m[1].empty?
+          stack << [name, b, e]
+        elsif (idx = stack.rindex { |n, _, _| n == name })
+          _, ob, oe = stack.delete_at(idx)
+          stack.slice!(idx..) # unclosed tags inside are dropped
+          pairs << [ob, oe, b, e]
+        end
+      end
+      best = pairs.select { |ob, _, _, ce| ob <= cursor && cursor < ce }.min_by { |ob, _, _, ce| ce - ob }
+      return nil unless best
+
+      ob, oe, cb, ce = best
+      from, to = inclusive ? [ob, ce - 1] : [oe, cb - 1]
+      return nil if to < from
+
+      to_pos = ->(off) { li = line_starts.rindex { |st| st <= off }; [li, off - line_starts[li]] }
+      Rvim::Selection.from(:char, to_pos.call(from), to_pos.call(to), buffer)
     end
 
     def sentence(editor, inclusive:)

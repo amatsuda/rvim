@@ -347,6 +347,13 @@ module Rvim
       @config.add_default_key_binding_by_keymap(:vi_command, [?d.ord], :rvim_delete_op)
       @config.add_default_key_binding_by_keymap(:vi_command, [?c.ord], :rvim_change_op)
       @config.add_default_key_binding_by_keymap(:vi_command, [?y.ord], :rvim_yank_op)
+      @config.add_default_key_binding_by_keymap(:vi_command, [?;.ord], :rvim_repeat_char_search)
+      @config.add_default_key_binding_by_keymap(:vi_command, [?,.ord], :rvim_repeat_char_search_reverse)
+      @config.add_default_key_binding_by_keymap(:vi_command, [?_.ord], :rvim_underscore_motion)
+      @config.add_default_key_binding_by_keymap(:vi_command, [?+.ord], :rvim_next_line_first_nonblank)
+      @config.add_default_key_binding_by_keymap(:vi_command, [0x0D], :rvim_next_line_first_nonblank)
+      @config.add_default_key_binding_by_keymap(:vi_command, [?-.ord], :rvim_prev_line_first_nonblank)
+      @config.add_default_key_binding_by_keymap(:vi_command, [?Y.ord], :rvim_yank_to_eol)
       @config.add_default_key_binding_by_keymap(:vi_command, [0x1E], :rvim_alternate_file) # Ctrl-^
       @config.add_default_key_binding_by_keymap(:vi_command, [?s.ord], :rvim_substitute_char)
       @config.add_default_key_binding_by_keymap(:vi_command, [?S.ord], :rvim_substitute_line)
@@ -1686,6 +1693,13 @@ module Rvim
     end
 
     private def rvim_match_motion(key, arg: 1)
+      if (pct = explicit_count(arg))
+        # N% — go to N percent of the file (linewise).
+        push_jump
+        goto_line_first_nonblank(((pct * @buffer_of_lines.size) + 99) / 100 - 1)
+        return
+      end
+
       target = Rvim::MatchMotion.match_at(@buffer_of_lines, @line_index, @byte_pointer)
       return unless target
 
@@ -5271,6 +5285,9 @@ module Rvim
           # normal mode; in visual we re-use it (matches vim).
           reselect_last_visual
           return true
+        when 'J'
+          join_visual_selection(spaces: false)
+          return true
         when 'g'
           # gg in visual: jump to top, extend selection.
           push_jump
@@ -5325,6 +5342,9 @@ module Rvim
           @modified = true
         end
         exit_visual
+        return true
+      when 'J'
+        join_visual_selection(spaces: true)
         return true
       when 'I', 'A'
         sel = selection
@@ -6283,6 +6303,15 @@ module Rvim
           # gc<motion> toggles comments over the motion's range; gcc
           # is the linewise shortcut (handled via pending_op_doubled_key?).
           enter_pending_op(:comment, saved_arg)
+        when 'e', 'e'.ord then word_end_backward(saved_arg, big: false)
+        when 'E', 'E'.ord then word_end_backward(saved_arg, big: true)
+        when '_', '_'.ord then last_nonblank_motion(saved_arg)
+        when 'J', 'J'.ord then join_lines_at_cursor(saved_arg, spaces: false)
+        when 'I', 'I'.ord
+          @byte_pointer = 0
+          @config.editing_mode = :vi_insert
+        when '?', '?'.ord
+          start_case_op(:rot13, saved_arg)
         end
       end
     end
@@ -6413,27 +6442,26 @@ module Rvim
       if @settings.get(:tildeop)
         start_case_op(:toggle, arg)
       else
-        toggle_case_at_cursor
+        toggle_case_at_cursor(arg)
       end
     end
 
-    private def toggle_case_at_cursor
-      line = @buffer_of_lines[@line_index] || ''
+    # `[count]~`: toggle the case of [count] characters (Unicode-aware,
+    # whole characters — slicing one byte of a multibyte char used to
+    # raise) and move past them.
+    private def toggle_case_at_cursor(count = 1)
+      line = @buffer_of_lines[@line_index] || ""
       return if line.empty?
 
       bp = [@byte_pointer, line.bytesize - 1].min
-      ch = line.byteslice(bp, 1)
-      flipped = if ch =~ /[A-Z]/
-                  ch.downcase
-                elsif ch =~ /[a-z]/
-                  ch.upcase
-                else
-                  ch
-                end
       head = line.byteslice(0, bp)
-      tail = line.byteslice(bp + 1, line.bytesize - bp - 1) || +''
-      @buffer_of_lines[@line_index] = String.new(head + flipped + tail, encoding: encoding)
-      @byte_pointer = (bp + 1).clamp(0, line.bytesize - 1)
+      chars = line.byteslice(bp..).to_s.chars
+      n = [[count.to_i, 1].max, chars.size].min
+      toggled = chars[0, n].map { |c| (u = c.upcase) == c ? c.downcase : u }.join
+      new_line = String.new(head + toggled + chars[n..].join, encoding: encoding)
+      @buffer_of_lines[@line_index] = new_line
+      pos = head.bytesize + toggled.bytesize
+      @byte_pointer = pos < new_line.bytesize ? pos : new_line.bytesize - Reline::Unicode.get_prev_mbchar_size(new_line, new_line.bytesize)
       @modified = true
     end
 
@@ -6653,6 +6681,7 @@ module Rvim
       when :lowercase then 'u'
       when :uppercase then 'U'
       when :toggle then '~'
+      when :rot13 then '?'
       end
     end
 
@@ -6671,10 +6700,22 @@ module Rvim
         return true
       end
 
+      # gugu / gUgU / g~g~ / g?g? are the long forms of guu etc.
+      if ch == 'g' && !@rvim_case_g_pending
+        @rvim_case_g_pending = true
+        return true
+      end
+      was_g = @rvim_case_g_pending
+      @rvim_case_g_pending = false
       if ch == case_pending_letter
         count = @rvim_case_count || 1
         apply_linewise_case(kind, count)
         clear_case_pending
+        return true
+      end
+
+      if was_g
+        clear_case_pending # g{op}g followed by something else: cancel
         return true
       end
 
@@ -6695,10 +6736,16 @@ module Rvim
     INCLUSIVE_MOTION_CHARS = %w[$ e E f t %].freeze
 
     private def inclusive_motion_key?(key)
-      INCLUSIVE_MOTION_CHARS.include?(key.char)
+      return true if INCLUSIVE_MOTION_CHARS.include?(key.char)
+
+      if (key.char == ';' || key.char == ',') && @rvim_last_char_search
+        fwd = @rvim_last_char_search[:forward]
+        return key.char == ';' ? fwd : !fwd
+      end
+      false
     end
 
-    LINEWISE_MOTION_CHARS = %w[j k G H M L + - _].freeze
+    LINEWISE_MOTION_CHARS = %W[j k G H M L + - _ ].freeze
     LINEWISE_CTRL_BYTES = [0x04, 0x15].freeze # Ctrl-D, Ctrl-U
 
     private def linewise_motion?(key)
@@ -6993,6 +7040,7 @@ module Rvim
       when :lowercase then Rvim::Operations.lowercase(self, sel)
       when :uppercase then Rvim::Operations.uppercase(self, sel)
       when :toggle then Rvim::Operations.toggle_case(self, sel)
+      when :rot13 then Rvim::Operations.rot13(self, sel)
       end
       @modified = true
     end
@@ -7125,6 +7173,202 @@ module Rvim
       @buffer_of_lines.insert(@line_index, String.new(encoding: encoding))
       @byte_pointer = 0
       @config.editing_mode = :vi_insert
+    end
+
+    # ---- line-oriented motions -------------------------------------------
+
+    private def explicit_count(arg)
+      return @vi_arg if @vi_arg.is_a?(Integer) && @vi_arg.positive?
+      return arg if arg.is_a?(Integer) && arg > 1
+
+      nil
+    end
+
+    private def goto_line_first_nonblank(target)
+      @line_index = target.clamp(0, [@buffer_of_lines.size - 1, 0].max)
+      @byte_pointer = first_non_whitespace_col(@buffer_of_lines[@line_index].to_s)
+    end
+
+    # `+` / <CR>: [count] lines down, on the first non-blank.
+    private def rvim_next_line_first_nonblank(key, arg: 1)
+      return if @line_index >= @buffer_of_lines.size - 1
+
+      goto_line_first_nonblank(@line_index + (arg || 1))
+    end
+
+    # `-`: [count] lines up, on the first non-blank.
+    private def rvim_prev_line_first_nonblank(key, arg: 1)
+      return if @line_index.zero?
+
+      goto_line_first_nonblank(@line_index - (arg || 1))
+    end
+
+    # `_`: [count]-1 lines down, on the first non-blank (linewise).
+    private def rvim_underscore_motion(key, arg: 1)
+      goto_line_first_nonblank(@line_index + (arg || 1) - 1)
+    end
+
+    # `g_`: last non-blank character, [count]-1 lines down.
+    private def last_nonblank_motion(count)
+      n = count.is_a?(Integer) && count.positive? ? count : 1
+      @line_index = (@line_index + n - 1).clamp(0, [@buffer_of_lines.size - 1, 0].max)
+      line = @buffer_of_lines[@line_index].to_s
+      stripped = line.rstrip
+      @byte_pointer = stripped.empty? ? 0 : stripped.bytesize - Reline::Unicode.get_prev_mbchar_size(stripped, stripped.bytesize)
+    end
+
+    # `ge` / `gE`: back to the end of the previous word.
+    private def word_end_backward(count, big:)
+      n = count.is_a?(Integer) && count.positive? ? count : 1
+      n.times do
+        li = @line_index
+        chars = @buffer_of_lines[li].to_s.byteslice(0, @byte_pointer).to_s.chars
+        cls = ->(c) { c.match?(/\s/) ? :blank : (big ? :word : cw_word_class(c)) }
+        here = @buffer_of_lines[li].to_s.byteslice(@byte_pointer..).to_s[0]
+        start_class = here && !here.match?(/\s/) ? cls.call(here) : nil
+        # Skip the rest of the word we're on, then blanks (crossing
+        # lines; an empty line counts as a word end), then land.
+        chars.pop while chars.any? && start_class && cls.call(chars.last) == start_class
+        loop do
+          chars.pop while chars.any? && chars.last.match?(/\s/)
+          break if chars.any?
+          break if li.zero?
+
+          li -= 1
+          chars = @buffer_of_lines[li].to_s.chars
+          break if chars.empty? # empty line
+        end
+        @line_index = li
+        @byte_pointer = chars.empty? ? 0 : chars[0..-2].join.bytesize
+      end
+    end
+
+    # ---- f/t repetition (; and ,) ----------------------------------------
+
+    private def search_next_char(key, arg, need_prev_char: false, inclusive: false)
+      @rvim_last_char_search = { char: key, forward: true, till: need_prev_char }
+      super
+    end
+
+    private def search_prev_char(key, arg, need_next_char = false)
+      @rvim_last_char_search = { char: key, forward: false, till: need_next_char }
+      super
+    end
+
+    private def rvim_repeat_char_search(key, arg: 1)
+      repeat_char_search(arg, reverse: false)
+    end
+
+    private def rvim_repeat_char_search_reverse(key, arg: 1)
+      repeat_char_search(arg, reverse: true)
+    end
+
+    private def repeat_char_search(arg, reverse:)
+      last = @rvim_last_char_search or return
+      forward = reverse ? !last[:forward] : last[:forward]
+      ch = last[:char]
+      target_ch = ch.is_a?(Integer) ? ch.chr : ch.to_s
+      saved = [@byte_pointer, last]
+      line = current_line
+      # nvim (cpo without ';'): a repeated t/T must not stick on the
+      # character it is already next to — step over it first.
+      if last[:till]
+        if forward
+          nxt = line.byteslice(@byte_pointer..).to_s.chars[1]
+          @byte_pointer += line.byteslice(@byte_pointer..).to_s.chars[0].to_s.bytesize if nxt == target_ch
+        elsif @byte_pointer.positive?
+          prev = line.byteslice(0, @byte_pointer).to_s.chars.last
+          @byte_pointer -= prev.bytesize if prev == target_ch
+        end
+      end
+      before = @byte_pointer
+      if forward
+        search_next_char(ch, arg || 1, need_prev_char: last[:till])
+      else
+        search_prev_char(ch, arg || 1, last[:till])
+      end
+      @byte_pointer = saved[0] if @byte_pointer == before # not found: don't move
+      @rvim_last_char_search = saved[1] # repeating doesn't change direction
+      @rvim_repeat_forward = forward
+    end
+
+    # {Visual}J / {Visual}gJ: join the selected lines (at least two).
+    private def join_visual_selection(spaces:)
+      sel = selection
+      exit_visual
+      return unless sel
+
+      first = sel.start_line
+      last = [[sel.end_line, first + 1].max, @buffer_of_lines.size - 1].min
+      return if last <= first
+
+      @byte_pointer = join_lines(first, last, spaces: spaces)
+      @modified = true
+    end
+
+    # ---- Y, I, J ----------------------------------------------------------
+
+    # `Y` is `y$` (NeoVim's default mapping).
+    private def rvim_yank_to_eol(key, arg: 1)
+      line = current_line
+      return if line.empty?
+
+      last = line.bytesize - Reline::Unicode.get_prev_mbchar_size(line, line.bytesize)
+      start = [@byte_pointer, last].min
+      sel = Rvim::Selection.from(:char, [@line_index, start], [@line_index, last], @buffer_of_lines)
+      saved = @byte_pointer
+      Rvim::Operations.yank(self, sel) if sel
+      @byte_pointer = saved
+    end
+
+    # `I`: insert before the first non-blank (`gI` inserts in column 0).
+    private def vi_insert_at_bol(key)
+      @byte_pointer = first_non_whitespace_col(current_line)
+      @config.editing_mode = :vi_insert
+    end
+
+    # `[count]J`: join [count] lines (at least two) with vim's spacing
+    # rules. Reline's version joined [count] EXTRA lines and always
+    # inserted a space.
+    private def vi_join_lines(key, arg: 1)
+      join_lines_at_cursor(arg, spaces: true)
+    end
+
+    private def join_lines_at_cursor(count, spaces:)
+      n = count.is_a?(Integer) && count > 1 ? count : 2
+      last = [@line_index + n - 1, @buffer_of_lines.size - 1].min
+      return if last <= @line_index
+
+      @byte_pointer = join_lines(@line_index, last, spaces: spaces)
+      @modified = true
+    end
+
+    # Join lines first..last into one. With spaces: true (J), leading
+    # whitespace of each joined line is removed and one space inserted,
+    # except after trailing whitespace, before ')' or for an empty line.
+    # With spaces: false (gJ) lines are concatenated verbatim. Returns
+    # the byte offset of the last join point (where vim leaves the cursor).
+    def join_lines(first, last, spaces: true)
+      result = @buffer_of_lines[first].to_s.dup
+      cursor = 0
+      ((first + 1)..last).each do |i|
+        nxt = @buffer_of_lines[i].to_s
+        pos = result.bytesize
+        if spaces
+          nxt = nxt.lstrip
+          trailing_blank = result.end_with?(" ", "\t")
+          sep = nxt.empty? || result.empty? || trailing_blank || nxt.start_with?(")") ? "" : " "
+          cursor = trailing_blank && sep.empty? ? pos - 1 : pos
+          result << sep << nxt
+        else
+          cursor = pos
+          result << nxt
+        end
+      end
+      @buffer_of_lines[first] = String.new(result, encoding: encoding)
+      @buffer_of_lines.slice!(first + 1, last - first)
+      @line_index = first
+      cursor.clamp(0, [result.bytesize - 1, 0].max)
     end
 
     # `>{motion}` / `<{motion}` (and `>>` / `<<`) go through the generic

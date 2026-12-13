@@ -195,9 +195,15 @@ module Rvim
     end
 
     def toggle_case(editor, sel)
+      # Unicode-aware: é <-> É, not just ASCII letters.
       transform_case(editor, sel) do |c|
-        c =~ /[A-Z]/ ? c.downcase : c =~ /[a-z]/ ? c.upcase : c
+        up = c.upcase
+        up == c ? c.downcase : up
       end
+    end
+
+    def rot13(editor, sel)
+      transform_case(editor, sel) { |c| c.tr('A-Za-z', 'N-ZA-Mn-za-m') }
     end
 
     def lowercase(editor, sel)
