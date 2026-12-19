@@ -35,16 +35,14 @@ class TestPasteMultibyte < Test::Unit::TestCase
   end
 
   def test_system_clipboard_read_returns_valid_utf8
-    # Stub the tool to return raw bytes labeled ASCII-8BIT.
-    Rvim::SystemClipboard.singleton_class.alias_method(:_orig_read, :read)
-    Rvim::SystemClipboard.define_singleton_method(:read) do
-      'あいうえお'.dup.force_encoding(Encoding::ASCII_8BIT)
-    end
-
-    Rvim::SystemClipboard.singleton_class.remove_method(:read)
-    Rvim::SystemClipboard.singleton_class.alias_method(:read, :_orig_read)
+    # The tool's raw output arrives labeled ASCII-8BIT, with a stray byte.
+    Rvim::SystemClipboard.stand_in = FakeClipboard.new("あいう\xE3え".dup.force_encoding(Encoding::ASCII_8BIT))
+    text = Rvim::SystemClipboard.read
+    assert_equal Encoding::UTF_8, text.encoding
+    assert text.valid_encoding?
+    assert_equal 'あいう?え', text
   ensure
-    Rvim::SystemClipboard.singleton_class.alias_method(:read, :_orig_read) if Rvim::SystemClipboard.singleton_class.method_defined?(:_orig_read)
+    Rvim::SystemClipboard.stand_in = nil
   end
 
   def test_paste_lines_after_with_japanese_blob

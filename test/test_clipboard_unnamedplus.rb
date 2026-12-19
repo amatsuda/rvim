@@ -8,19 +8,13 @@ require_relative 'test_helper'
 class TestClipboardUnnamedPlus < Test::Unit::TestCase
   def setup
     @editor = Rvim::Editor.new(Reline.core.config)
-    @writes = []
-    @system_text = ''
-    Rvim::SystemClipboard.singleton_class.alias_method(:_orig_write, :write) unless Rvim::SystemClipboard.singleton_class.method_defined?(:_orig_write)
-    Rvim::SystemClipboard.singleton_class.alias_method(:_orig_read, :read) unless Rvim::SystemClipboard.singleton_class.method_defined?(:_orig_read)
-    writes_ref = @writes
-    text_ref = -> { @system_text }
-    Rvim::SystemClipboard.define_singleton_method(:write) { |s| writes_ref << s }
-    Rvim::SystemClipboard.define_singleton_method(:read)  { text_ref.call }
+    @clipboard = FakeClipboard.new
+    @writes = @clipboard.writes
+    Rvim::SystemClipboard.stand_in = @clipboard
   end
 
   def teardown
-    Rvim::SystemClipboard.singleton_class.send(:alias_method, :write, :_orig_write)
-    Rvim::SystemClipboard.singleton_class.send(:alias_method, :read, :_orig_read)
+    Rvim::SystemClipboard.stand_in = nil
   end
 
   def send_keys(*chars)
@@ -39,7 +33,7 @@ class TestClipboardUnnamedPlus < Test::Unit::TestCase
 
   def test_p_reads_from_system_clipboard_with_unnamedplus
     @editor.settings.set(:clipboard, 'unnamedplus')
-    @system_text = 'PASTED'
+    @clipboard.text = 'PASTED'
     setup_buffer('AB', byte_pointer: 0)
     send_keys('p')
     assert_equal 'APASTEDB', @editor.buffer_of_lines[0]
@@ -47,7 +41,7 @@ class TestClipboardUnnamedPlus < Test::Unit::TestCase
 
   def test_p_reads_from_system_clipboard_with_unnamed
     @editor.settings.set(:clipboard, 'unnamed')
-    @system_text = 'X'
+    @clipboard.text = 'X'
     setup_buffer('YZ', byte_pointer: 0)
     send_keys('p')
     assert_equal 'YXZ', @editor.buffer_of_lines[0]
@@ -66,7 +60,7 @@ class TestClipboardUnnamedPlus < Test::Unit::TestCase
     setup_buffer('hello world', byte_pointer: 0)
     send_keys('y', 'w')
     refute_empty @writes
-    @system_text = @writes.last
+    @clipboard.text = @writes.last
     setup_buffer('xy', byte_pointer: 0)
     send_keys('p')
     assert_match(/hello/, @editor.buffer_of_lines[0])
@@ -74,7 +68,7 @@ class TestClipboardUnnamedPlus < Test::Unit::TestCase
 
   def test_capital_P_also_reads_from_system_clipboard
     @editor.settings.set(:clipboard, 'unnamedplus')
-    @system_text = 'X'
+    @clipboard.text = 'X'
     setup_buffer('AB', byte_pointer: 1) # cursor on 'B'
     send_keys('P')
     # P pastes BEFORE cursor.

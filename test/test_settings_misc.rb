@@ -32,12 +32,11 @@ class TestClipboardSetting < Test::Unit::TestCase
   end
 
   def stub_clipboard
-    written = []
-    original = Rvim::SystemClipboard.method(:write)
-    Rvim::SystemClipboard.define_singleton_method(:write) { |s| written << s }
-    yield written
+    clipboard = FakeClipboard.new
+    Rvim::SystemClipboard.stand_in = clipboard
+    yield clipboard.writes
   ensure
-    Rvim::SystemClipboard.define_singleton_method(:write, &original)
+    Rvim::SystemClipboard.stand_in = nil
   end
 
   def test_unnamedplus_mirrors_unnamed_yank_to_system_clipboard

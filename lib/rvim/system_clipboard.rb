@@ -2,6 +2,13 @@
 
 module Rvim
   module SystemClipboard
+    # An object that stands in for the OS clipboard tool: it answers `read`
+    # with the tool's raw output and takes `write(text)`. Tests install one
+    # instead of redefining these methods; nil uses the tool.
+    class << self
+      attr_accessor :stand_in
+    end
+
     module_function
 
     def available?
@@ -9,10 +16,13 @@ module Rvim
     end
 
     def read
-      raw = case detect_tool
-            when :pbpaste then `pbpaste`
-            when :xclip   then `xclip -selection clipboard -o 2>/dev/null`
-            else ''
+      raw = if (si = SystemClipboard.stand_in) then si.read.to_s
+            else
+              case detect_tool
+              when :pbpaste then `pbpaste`
+              when :xclip   then `xclip -selection clipboard -o 2>/dev/null`
+              else ''
+              end
             end
       # Backticks return a string in Encoding.default_external; force-label as
       # UTF-8 and scrub any invalid byte sequences so downstream String#split
@@ -22,6 +32,11 @@ module Rvim
     end
 
     def write(text)
+      if (si = SystemClipboard.stand_in)
+        si.write(text)
+        return true
+      end
+
       tool = detect_tool
       return false unless tool
 
