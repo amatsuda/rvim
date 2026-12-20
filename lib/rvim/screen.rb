@@ -297,9 +297,10 @@ module Rvim
           line_sign = lsp_signs[line_idx]
           gutter = byte_off.zero? ? gutter_text(line_idx, cursor_idx, buffer.lines.size, gw, true, sign: line_sign, sign_w: sign_w) : (' ' * gw)
           line_diags = lsp_ranges[line_idx]
-          full_line = render_line(buffer.lines[line_idx])
+          raw_line = buffer.lines[line_idx].to_s
+          full_line = render_line(raw_line)
           rendered = if is_current
-                       apply_current_highlights_segment(full_line, line_idx, byte_off, segment, content_width)
+                       apply_current_highlights_segment(full_line, line_idx, byte_off, segment, content_width, raw_line)
                      else
                        truncate_to_width(segment, content_width)
                      end
@@ -315,7 +316,7 @@ module Rvim
           # didn't cover (ruby-lsp is conservative).
           line_tokens = lsp_tokens[line_idx]
           if line_tokens && !line_tokens.empty? && byte_off.zero?
-            rendered = apply_semantic_tokens_overlay(rendered, line_tokens, buffer.lines[line_idx].to_s)
+            rendered = apply_semantic_tokens_overlay(rendered, line_tokens, raw_line)
           end
           # Extmarks: plugin-driven highlight spans. Sit between
           # semantic-token coloring and doc-highlight/diagnostic
@@ -323,17 +324,25 @@ module Rvim
           # priority ascending (later spans cover earlier ones).
           if byte_off.zero?
             marks = extmarks_intersecting(buffer, line_idx)
-            rendered = apply_extmark_overlay(rendered, marks, buffer.lines[line_idx].to_s) unless marks.empty?
+            marks = marks.map do |m|
+              m.merge(start_byte: rendered_byte_offset(raw_line, m[:start_byte]),
+                      end_byte: rendered_byte_offset(raw_line, m[:end_byte]))
+            end
+            rendered = apply_extmark_overlay(rendered, marks, raw_line) unless marks.empty?
           end
           line_dhl = lsp_dhl[line_idx]
           if line_dhl && !line_dhl.empty? && byte_off.zero?
-            rendered = apply_document_highlight_overlay(rendered, line_dhl, buffer.lines[line_idx].to_s)
+            rendered = apply_document_highlight_overlay(rendered, line_dhl, raw_line)
           end
           # Diagnostic underline goes LAST. Earlier passes (syntax,
           # search, selection) tokenize the line text and would splice
           # color SGR mid-sequence if our underline SGR were already
           # embedded — applying it here wraps the post-highlight output.
           if line_diags && !line_diags.empty? && byte_off.zero?
+            line_diags = line_diags.map do |d|
+              d.merge(first_col: rendered_byte_offset(raw_line, d[:first_col].to_i),
+                      last_col: rendered_byte_offset(raw_line, d[:last_col].to_i))
+            end
             rendered = apply_diagnostic_overlay(rendered, line_diags)
           end
           # Inlay hints: splice ghost-text labels at their reported
@@ -341,6 +350,10 @@ module Rvim
           # cursor's display column stays in sync with buffer bytes.
           line_hints = lsp_hints[line_idx]
           if line_hints && !line_hints.empty? && byte_off.zero? && line_idx != cursor_idx
+            line_hints = line_hints.map do |h|
+              char = rendered_char_offset(raw_line, char_to_byte(raw_line, h.dig(:position, :character).to_i))
+              h.merge(position: h[:position].to_h.merge(character: char))
+            end
             rendered = apply_inlay_hints_overlay(rendered, line_hints)
           end
           if !sbr.empty? && byte_off.is_a?(Integer) && byte_off > 0
@@ -880,9 +893,9 @@ module Rvim
     # segment-local index arithmetic that's deferred. For non-wrapped lines
     # (byte_off == 0 AND segment is the full line) we fall through to the
     # existing apply_current_highlights which handles all three highlight types.
-    def apply_current_highlights_segment(full_line, line_idx, byte_off, segment, content_width)
+    def apply_current_highlights_segment(full_line, line_idx, byte_off, segment, content_width, raw_line)
       if byte_off.zero? && segment.bytesize == full_line.bytesize
-        apply_current_highlights(full_line, line_idx, content_width)
+        apply_current_highlights(full_line, line_idx, content_width, raw_line)
       else
         apply_syntax_highlight(segment, content_width)
       end
@@ -1114,14 +1127,14 @@ module Rvim
       win.scroll_top = 0 if win.scroll_top.negative?
     end
 
-    def apply_current_highlights(line, idx, width)
+    def apply_current_highlights(line, idx, width, raw_line)
       sel = @editor.selection
       hl = @editor.settings.get(:hlsearch) || @editor.prompt_mode == :search_forward || @editor.prompt_mode == :search_backward
       matches = hl ? (@editor.search_matches || []) : []
       if sel
-        apply_selection_highlight(line, idx, sel, width)
+        apply_selection_highlight(line, idx, sel, width, raw_line)
       elsif matches.any? { |l, _, _| l == idx }
-        apply_search_highlight(line, idx, matches, width)
+        apply_search_highlight(line, idx, matches, width, raw_line)
       else
         apply_syntax_highlight(line, width)
       end
@@ -1193,13 +1206,33 @@ module Rvim
     end
 
     def render_line(line)
-      lcs = active_listchars
-      list_on = !lcs.nil?
-
-      out = expand_tabs(line, lcs)
-      out = mark_trailing_whitespace(out, lcs['trail']) if list_on && lcs['trail']
+      out = render_whitespace(line)
       out = apply_spell_highlight(out) if @editor.settings.get(:spell)
       out
+    end
+
+    def render_whitespace(line)
+      lcs = active_listchars
+      out = expand_tabs(line, lcs)
+      out = mark_trailing_whitespace(out, lcs['trail']) if lcs && lcs['trail']
+      out
+    end
+
+    # Translate a byte offset into the raw buffer line to the matching byte
+    # offset into its rendered form (render_line, not counting any SGR).
+    # Everything that paints on a rendered line needs this: selections,
+    # matches, extmarks and LSP ranges are all positions in the raw line.
+    def rendered_byte_offset(raw_line, byte)
+      byte = snap_to_char_boundary(raw_line, byte.clamp(0, raw_line.bytesize))
+      return byte unless raw_line.include?("\t") || @editor.settings.get(:list)
+
+      render_whitespace(raw_line)[0, rendered_char_offset(raw_line, byte)].bytesize
+    end
+
+    # Same, but counted in characters of the rendered line. Trailing-space
+    # markers replace characters one for one, so only tabs shift the count.
+    def rendered_char_offset(raw_line, byte)
+      expand_tabs(raw_line.byteslice(0, byte), active_listchars).length
     end
 
     def apply_spell_highlight(line)
@@ -1389,8 +1422,8 @@ module Rvim
         color = SEMANTIC_TOKEN_COLORS[t[:type]]
         next unless color
 
-        sb = char_to_byte(raw_line, s)
-        eb = char_to_byte(raw_line, e)
+        sb = rendered_byte_offset(raw_line, char_to_byte(raw_line, s))
+        eb = rendered_byte_offset(raw_line, char_to_byte(raw_line, e))
         next if sb >= eb
 
         [sb, eb, color]
@@ -1554,8 +1587,8 @@ module Rvim
         # highlights are rare in practice (single-symbol refs).
         next if s_line != e_line
 
-        s_byte = char_to_byte(raw_line, s_char)
-        e_byte = char_to_byte(raw_line, e_char)
+        s_byte = rendered_byte_offset(raw_line, char_to_byte(raw_line, s_char))
+        e_byte = rendered_byte_offset(raw_line, char_to_byte(raw_line, e_char))
         next if s_byte >= e_byte
 
         [s_byte, e_byte]
@@ -1640,7 +1673,7 @@ module Rvim
       safe.sub(/[ ]+\z/) { |trail| marker * trail.length }
     end
 
-    def apply_selection_highlight(line, line_index, sel, width)
+    def apply_selection_highlight(line, line_index, sel, width, raw_line = line)
       case sel.mode
       when :line
         if line_index.between?(sel.start_line, sel.end_line)
@@ -1649,14 +1682,14 @@ module Rvim
           truncate(line, width)
         end
       when :char
-        first, last = char_segment_bounds(line, line_index, sel)
+        first, last = char_segment_bounds(raw_line, line_index, sel)
         return truncate(line, width) unless first
 
-        splice_highlight(line, first, last, width)
+        splice_highlight(line, rendered_byte_offset(raw_line, first), rendered_byte_offset(raw_line, last), width)
       when :block
         if line_index.between?(sel.start_line, sel.end_line)
-          first = [sel.start_col, line.bytesize].min
-          last = [sel.end_col + 1, line.bytesize].min
+          first = rendered_byte_offset(raw_line, sel.start_col)
+          last = rendered_byte_offset(raw_line, sel.end_col + 1)
           splice_highlight(line, first, last, width)
         else
           truncate(line, width)
@@ -1680,14 +1713,14 @@ module Rvim
     CURSEARCH_OPEN  = "\e[48;5;220;38;5;232m"
     CURSEARCH_CLOSE = "\e[39;49m"
 
-    def apply_search_highlight(line, line_index, matches, width)
+    def apply_search_highlight(line, line_index, matches, width, raw_line = line)
       ranges = matches.select { |l, _, _| l == line_index }.map { |_, s, e| [s, e] }
       cursor_byte = (@editor.line_index == line_index) ? @editor.byte_pointer : nil
       out = line.dup
       added = 0
       ranges.sort_by { |s, _| -s }.each do |s, e|
-        first = snap_to_char_boundary(out, [s, out.bytesize].min)
-        last = snap_to_char_boundary(out, [e + 1, out.bytesize].min)
+        first = rendered_byte_offset(raw_line, s)
+        last = rendered_byte_offset(raw_line, e + 1)
         head = out.byteslice(0, first) || +''
         mid = out.byteslice(first, last - first) || +''
         tail = out.byteslice(last, out.bytesize - last) || +''
