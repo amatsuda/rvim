@@ -600,7 +600,7 @@ module Rvim
       base_byte = @editor.completion_base_byte || 0
       cursor_line = @editor.line_index
       buffer = win.buffer
-      line_text = render_line(buffer.lines[cursor_line] || '')
+      line_text = buffer.lines[cursor_line] || ''
       base_col = display_column(line_text, base_byte)
 
       width = popup.width
@@ -647,7 +647,7 @@ module Rvim
       base_byte = @editor.completion_base_byte || 0
       cursor_line = @editor.line_index
       buffer = win.buffer
-      line_text = render_line(buffer.lines[cursor_line] || '')
+      line_text = buffer.lines[cursor_line] || ''
       base_col = display_column(line_text, base_byte)
 
       width = popup.width
@@ -893,10 +893,9 @@ module Rvim
       cursor_line = @editor.line_index
       cursor_byte = @editor.byte_pointer
 
-      unless wrap_on
-        line_text = render_line(buffer.lines[cursor_line] || '')
-        return [cursor_line - win.scroll_top, display_column(line_text, cursor_byte)]
-      end
+      cursor_line_text = buffer.lines[cursor_line] || ''
+      col = display_column(cursor_line_text, cursor_byte)
+      return [cursor_line - win.scroll_top, col] unless wrap_on
 
       display_row = 0
       (win.scroll_top...cursor_line).each do |li|
@@ -906,12 +905,18 @@ module Rvim
         display_row += split_line_segments(line, content_width).size
       end
 
-      cursor_line_text = render_line(buffer.lines[cursor_line] || '')
-      segments = split_line_segments(cursor_line_text, content_width)
-      seg_idx = (segments.size - 1).downto(0).find { |i| segments[i][0] <= cursor_byte } || 0
-      seg_offset, seg_text = segments[seg_idx]
-      byte_in_seg = cursor_byte - seg_offset
-      [display_row + seg_idx, display_column(seg_text, byte_in_seg)]
+      # Segment offsets are bytes of the *rendered* line, which don't line up
+      # with cursor_byte once a tab has been expanded, so find the cursor's
+      # segment by walking display cells instead.
+      segments = split_line_segments(render_line(cursor_line_text), content_width)
+      segments[0..-2].each do |_off, seg_text|
+        seg_width = visible_width(seg_text)
+        break if col < seg_width
+
+        col -= seg_width
+        display_row += 1
+      end
+      [display_row, col]
     end
 
     def render_tabline
@@ -1176,13 +1181,22 @@ module Rvim
     SPELL_ERR_ON = "\e[31m"
     SPELL_ERR_OFF = "\e[39m"
 
-    def render_line(line)
+    def expand_tabs(line, lcs)
       ts = @editor.settings.get(:tabstop) || 8
       ts = 8 if ts <= 0
-      list_on = @editor.settings.get(:list)
-      lcs = list_on ? parse_listchars(@editor.settings.get(:listchars)) : nil
+      line.to_s.gsub("\t", lcs ? render_tab_marker(lcs['tab'] || '> ', ts) : (' ' * ts))
+    end
 
-      out = line.to_s.gsub("\t", list_on ? render_tab_marker(lcs['tab'] || '> ', ts) : (' ' * ts))
+    # Parsed 'listchars' when 'list' is on, else nil.
+    def active_listchars
+      parse_listchars(@editor.settings.get(:listchars)) if @editor.settings.get(:list)
+    end
+
+    def render_line(line)
+      lcs = active_listchars
+      list_on = !lcs.nil?
+
+      out = expand_tabs(line, lcs)
       out = mark_trailing_whitespace(out, lcs['trail']) if list_on && lcs['trail']
       out = apply_spell_highlight(out) if @editor.settings.get(:spell)
       out
@@ -1728,7 +1742,9 @@ module Rvim
 
     # Number of terminal cells the part of `line` before `byte_pointer`
     # would occupy when rendered. Each ASCII char = 1 cell, each
-    # East-Asian wide char = 2 cells, etc.
+    # East-Asian wide char = 2 cells, each tab = 'tabstop' cells, etc.
+    # Takes the raw buffer line, not the output of render_line: byte_pointer
+    # is an offset into the former.
     def display_column(line, byte_pointer)
       return 0 if line.nil? || byte_pointer <= 0
 
@@ -1739,7 +1755,8 @@ module Rvim
       # never between bytes).
       end_byte = Rvim::DisplayMotion.snap_back_to_char_boundary(line, end_byte)
       slice = line.byteslice(0, end_byte) || ''
-      Reline::Unicode.calculate_width(slice.to_s)
+      slice = expand_tabs(slice, active_listchars) if slice.include?("\t")
+      Reline::Unicode.calculate_width(slice)
     rescue ArgumentError
       0
     end
