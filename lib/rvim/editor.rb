@@ -4686,6 +4686,8 @@ module Rvim
         return if decision == :consumed
       end
 
+      apply_count_before_register(key)
+
       # A count or register typed so far belongs to the change being recorded.
       prefixed = (@vi_arg || @pending_register) && @change_buffer_snapshot
       pre_idle = idle_for_recording? && !prefixed
@@ -4709,6 +4711,7 @@ module Rvim
         visual_size = selection_size
         visual_end = [@line_index, @byte_pointer]
         if @waiting_proc.nil? && intercept_visual_key(key)
+          @vi_arg = nil if @visual_mode.nil? # not for the next command
           # Operators move the cursor before they leave visual mode.
           @last_visual[:last_end] = visual_end if @visual_mode.nil? && @last_visual
           @last_visual_size = visual_size if @visual_mode.nil? && !VISUAL_END_KEYS.include?(charify(key.char))
@@ -5333,12 +5336,24 @@ module Rvim
 
     attr_reader :last_change_keys, :recording_macro
 
-    private def rvim_register_prefix(key)
+    private def rvim_register_prefix(key, arg: nil)
       @waiting_proc = lambda do |reg_key, _sym|
         @waiting_proc = nil
         ch = reg_key.is_a?(Integer) ? reg_key.chr : reg_key.to_s
-        @pending_register = ch if ch =~ /\A[a-zA-Z0-9"+%_:]\z/
+        if ch =~ /\A[a-zA-Z0-9"+%_:]\z/
+          @pending_register = ch
+          @count_before_register = arg
+        end
       end
+    end
+
+    # In `2"ap` the count is for the `p`. In `2"a3x` the two multiply.
+    private def apply_count_before_register(key)
+      return unless @count_before_register && @waiting_proc.nil?
+      return if charify(key.char).match?(@vi_arg ? /\A\d\z/ : /\A[1-9]\z/)
+
+      @vi_arg = @count_before_register * [@vi_arg.to_i, 1].max unless key.char == "\e"
+      @count_before_register = nil
     end
 
     private def rvim_mark_prefix(key)
@@ -5579,9 +5594,12 @@ module Rvim
     # A count given to `.` replaces the recorded one: turn `"a3x` into `"a2x`.
     # Returns false, leaving keys alone, when the change takes no count.
     private def replace_recorded_count(keys, count)
-      start = charify(keys.first.char) == '"' ? 2 : 0
-      command = start
-      command += 1 while keys[command] && charify(keys[command].char).match?(/\A\d\z/)
+      command = 0
+      registers = []
+      while keys[command] && (prefix = charify(keys[command].char)).match?(/\A["\d]\z/)
+        registers.concat(keys[command, 2]) if prefix == '"'
+        command += prefix == '"' ? 2 : 1
+      end
       return false unless keys[command]
 
       name = charify(keys[command].char)
@@ -5593,7 +5611,7 @@ module Rvim
       if OPERATOR_KEYS.include?(name) && keys[motion] && charify(keys[motion].char).match?(/\A[1-9]\z/)
         keys.delete_at(motion) while keys[motion] && charify(keys[motion].char).match?(/\A\d\z/)
       end
-      keys[start...command] = count.to_s.chars.map { |digit| synthesize_key(digit) }
+      keys[0...command] = registers + count.to_s.chars.map { |digit| synthesize_key(digit) }
       true
     end
 
