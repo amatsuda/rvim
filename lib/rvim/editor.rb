@@ -1203,7 +1203,7 @@ module Rvim
       end
       if take.positive?
         deleted = line.byteslice(pos, take)
-        write_register(deleted, :char) if deleted
+        write_register(deleted, :char, register: @pending_register) if deleted
         @buffer_of_lines[@line_index] = String.new(
           line.byteslice(0, pos).to_s + line.byteslice(pos + take, line.bytesize - pos - take).to_s,
           encoding: encoding,
@@ -4344,6 +4344,7 @@ module Rvim
     def update_dialogs(_key = nil); end
 
     def update(key)
+      register_before = @pending_register
       # Hover popup intercepts a few scroll / dismiss keys so long
       # docs are actually readable; anything else dismisses and falls
       # through to normal key handling.
@@ -4512,8 +4513,13 @@ module Rvim
       if @prompt_mode
         process_prompt_key(key)
       elsif @visual_mode
-        result = intercept_visual_key(key)
-        unless result
+        # A pending prefix (`"`, `f`, ...) gets its character first, so the
+        # `a` in `"ap` or the `d` in `fd` isn't run as a visual command.
+        if @waiting_proc.nil? && intercept_visual_key(key)
+          # Reline's input_key was bypassed, so push undo manually. When an
+          # insert follows (`c`), the whole insert session is the undo step.
+          push_undo_redo(true) if editing_mode_label != :vi_insert && pre_buffer.changed?(@buffer_of_lines)
+        else
           super
           @modified = true if pre_buffer.changed?(@buffer_of_lines)
           extend_visual_cursor_past_eol_if(key)
@@ -4546,6 +4552,19 @@ module Rvim
       reconcile_modified_with_snapshot
       update_signature_popup(key, pre_mode)
       maybe_auto_complete_on_trigger(key)
+    ensure
+      expire_pending_register(register_before)
+    end
+
+    # A register prefix applies to a single command. Most commands consume
+    # it, but Reline's own (`x`, `D`, motions) and cancelled operators don't,
+    # and a leftover `"_` would silently discard the next yank.
+    private def expire_pending_register(before)
+      return if before.nil? || !@pending_register.equal?(before)
+      return if @rvim_pending_op || @vi_arg || !@map_pending_keys.empty?
+      return unless idle_for_recording?
+
+      consume_pending_register
     end
 
     # After every update tick: if we've drifted back to the on-disk
@@ -4964,7 +4983,7 @@ module Rvim
       @waiting_proc = lambda do |reg_key, _sym|
         @waiting_proc = nil
         ch = reg_key.is_a?(Integer) ? reg_key.chr : reg_key.to_s
-        @pending_register = ch if ch =~ /\A[a-zA-Z0-9"+%]\z/
+        @pending_register = ch if ch =~ /\A[a-zA-Z0-9"+%_]\z/
       end
     end
 
@@ -5335,6 +5354,9 @@ module Rvim
         end
         exit_visual
         return true
+      when 'p', 'P'
+        paste_over_selection(keep_register: ch == 'P')
+        return true
       when 'c', 's'
         sel = selection
         if sel
@@ -5431,6 +5453,8 @@ module Rvim
 
     def write_register(text, kind, register: nil)
       name = register || '"'
+      return if name == '_' # black hole
+
       if name == '+'
         Rvim::SystemClipboard.write(clipboard_text_for(text, kind))
       end
@@ -5484,7 +5508,7 @@ module Rvim
     # Also records the last yank/change region for the '[' and ']' marks.
     def set_clipboard(content, kind, op: :yank)
       write_register(content, kind, register: @pending_register)
-      case op
+      case (op unless @pending_register == '_')
       when :yank
         @registers.write_yank_history(content, kind)
       when :delete, :change
@@ -7511,6 +7535,80 @@ module Rvim
       when :block then paste_block(entry.text, after: false)
       else vi_paste_prev(key, arg: arg)
       end
+    end
+
+    # `p` / `P` in visual mode: replace the selection with the register.
+    # `p` leaves the replaced text in the unnamed register, `P` drops it.
+    private def paste_over_selection(keep_register:)
+      sel = selection
+      entry = read_register(@pending_register)
+      consume_pending_register
+      count = [@vi_arg.to_i, 1].max
+      @vi_arg = nil
+      exit_visual
+      unless entry
+        @status_message = 'E353: Nothing in register'
+        return
+      end
+
+      @pending_register = '_' if keep_register
+      # Deleting every line leaves one blank placeholder line behind.
+      placeholder = sel.linewise? && sel.start_line.zero? && sel.end_line >= @buffer_of_lines.size - 1
+      Rvim::Operations.delete(self, sel)
+
+      line = sel.start_line
+      col = [sel.start_col, (@buffer_of_lines[line] || '').bytesize].min
+      rows = if entry.kind == :block
+               Array(entry.text).map { |row| row.to_s * count }
+             else
+               text = ensure_utf8(entry.text.to_s)
+               text = entry.kind == :line ? ([text] * count).join("\n") : text * count
+               text.empty? ? [''] : text.split("\n", -1)
+             end
+
+      if sel.linewise?
+        insert_rows(line, rows)
+        @buffer_of_lines.pop if placeholder
+      elsif entry.kind == :line
+        if sel.blockwise?
+          insert_rows(sel.end_line + 1, rows)
+        else
+          head, tail = split_line_at(line, col)
+          @buffer_of_lines[line] = head
+          insert_rows(line + 1, rows + [tail])
+        end
+      elsif entry.kind == :block
+        @line_index = line
+        @byte_pointer = sel.start_col
+        paste_block(rows, after: false)
+      elsif sel.blockwise? && rows.size == 1
+        (line..sel.end_line).each do |li|
+          next if @buffer_of_lines[li].bytesize < sel.start_col # row outside the block
+
+          head, tail = split_line_at(li, sel.start_col)
+          @buffer_of_lines[li] = String.new(head + rows[0] + tail, encoding: encoding)
+        end
+        move_cursor_to(line, col + [rows[0].bytesize - last_mbchar_size(rows[0]), 0].max)
+      else
+        head, tail = split_line_at(line, col)
+        last_char = rows.size == 1 ? [rows.first.bytesize - last_mbchar_size(rows.first), 0].max : 0
+        rows[0] = head + rows[0]
+        rows[-1] += tail
+        @buffer_of_lines.delete_at(line)
+        insert_rows(line, rows)
+        move_cursor_to(line, col + last_char)
+      end
+      @modified = true
+    end
+
+    private def insert_rows(index, rows)
+      @buffer_of_lines.insert(index, *rows.map { |row| String.new(row, encoding: encoding) })
+      move_cursor_to(index, 0)
+    end
+
+    private def split_line_at(index, col)
+      line = @buffer_of_lines[index] || +''
+      [line.byteslice(0, col), line.byteslice(col, line.bytesize - col)]
     end
 
     private def paste_lines_after(content)

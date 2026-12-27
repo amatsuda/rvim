@@ -84,7 +84,7 @@ inoremap jk <Esc>
 
 **Text objects:** `aw/iw`, `aW/iW`, `as/is`, `ap/ip`, `a"/i"`, `a'/i'`, `` a` ``/`` i` ``, `ab`/`ib`, `aB`/`iB`, `a[`/`i[`, `a<`/`i<`, `at`/`it`.
 
-**Editing:** `i/a/I/A/o/O/r/R/s/S/x/X/p/P/J/u/Ctrl-R/.`, dot repeat, registers (named, numbered, `:`/`=`/`+`/`*`/`%`), block-insert (`Ctrl-V` + `I`/`A`).
+**Editing:** `i/a/I/A/o/O/r/R/s/S/x/X/p/P/J/u/Ctrl-R/.`, dot repeat, visual `p`/`P`, registers (named, numbered, `:`/`=`/`+`/`*`/`%`/`_`), block-insert (`Ctrl-V` + `I`/`A`).
 
 **Ex commands:** `:w/:q/:wq/:e/:r`, `:s` substitute, `:%s`, `:g/v`, `:!cmd`, `:%!cmd`, `:r !cmd`, `:source`, `:luafile`, `:lua`, `:set` (260 settings), `:map` family, `:noremap`, `:abbrev`/`:iabbrev`/`:cabbrev`, `:autocmd`/`:augroup`, `:make`/`:grep`/`:vimgrep`/`:lvimgrep`, `:copen`/`:cnext`/`:cprev`, `:lopen`/`:lnext`, `:tag`/`:tags`, `:diffsplit`/`:diffthis`, `:fold`/`:foldopen`/`:foldclose`, `:command`/`:delcommand`, `:runtime`/`:packadd`, `:execute`/`:silent`/`:verbose`/`:redir`/`:messages`, `:earlier`/`:later`/`:undolist`, `:mksession`/`:badd`, `:terminal`, `:help`, `:earlier`, `:bufdo`/`:tabdo`/`:windo`/`:argdo`, `:registers`, `:digraphs`, `:colorscheme`, `:highlight`, `:a`/`:i`/`:c` (line input).
 
