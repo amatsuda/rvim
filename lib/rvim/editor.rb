@@ -5627,7 +5627,10 @@ module Rvim
       if range
         before = @buffer_of_lines.map(&:dup)
         apply_pending_operator_to_range(range)
-        @modified = true if @buffer_of_lines != before
+        if @buffer_of_lines != before
+          @modified = true
+          push_undo_redo(true) # Reline's input_key was bypassed
+        end
       end
 
       @vi_waiting_operator = nil
