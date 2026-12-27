@@ -5446,6 +5446,11 @@ module Rvim
         @waiting_proc = nil
         ch = reg_key.is_a?(Integer) ? reg_key.chr : reg_key.to_s
         target = ch == '@' ? @last_macro_register : ch
+        if target == ':'
+          @last_macro_register = target
+          repeat_ex_command(count) unless @repeating_ex_command # as in `:normal @:`
+          next
+        end
         keys = @macros[target]
         next unless keys && !keys.empty?
 
@@ -5457,6 +5462,28 @@ module Rvim
         @vi_arg = saved_arg
         @replaying = false
       end
+    end
+
+    # @: runs the last `:` command again.
+    private def repeat_ex_command(count)
+      parsed = Rvim::Command.parse(@ex_history.last) if @ex_history.last
+      unless parsed
+        @status_message = 'E30: No previous command line'
+        return
+      end
+
+      @vi_arg = nil
+      @repeating_ex_command = true
+      command_undo_step do
+        count.times do
+          Rvim::Command.execute(self, parsed)
+          break if @confirm_question
+        end
+      end
+      @restoring = true # already recorded, see as_one_undo_step
+      @change_buffer_snapshot = nil # not a change for `.` to repeat
+    ensure
+      @repeating_ex_command = false
     end
 
     private def rvim_dot(key, arg: 1)
