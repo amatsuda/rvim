@@ -565,6 +565,14 @@ module Rvim
       end
     end
 
+    private def undo(_key, arg: 1)
+      move_undo_redo(-arg.clamp(1, [@undo_redo_index, 1].max))
+    end
+
+    private def redo(_key, arg: 1)
+      move_undo_redo(arg.clamp(1, [@undo_redo_history.size - 1 - @undo_redo_index, 1].max))
+    end
+
     def travel_undo_seconds(delta)
       stamps = @undo_timestamps || []
       return if stamps.empty?
