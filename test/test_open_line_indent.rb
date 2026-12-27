@@ -73,4 +73,24 @@ class TestOpenLineIndent < Test::Unit::TestCase
     assert_edit '  x {|z', "oa }\e", '  x {|    a }|z'
     assert_edit '  a|z', "o}\e", '  a|  }|z'
   end
+
+  def test_changing_lines_keeps_the_indent
+    %W[ccx\e Sx\e Vcx\e Vsx\e].each do |keys|
+      assert_edit '  a|z', keys, '  x|z', [0, 2]
+      assert_edit '  a|z', "#{keys}u", '  a|z'
+    end
+    %W[2ccx\e 2Sx\e cjx\e Vjcx\e].each { |keys| assert_edit '  a|    b|z', keys, '  x|z', [0, 2] }
+    assert_edit '    a|  b|z', "jckx\e", '    x|z'
+    assert_edit '  a|  b|z', "ccx\ej.", '  x|  x|z'
+    assert_edit '  a|z', "cc\e", '|z', [0, 0]
+    assert_edit '  a|z', "S\e", '|z', [0, 0]
+  end
+
+  def test_S_honors_a_register_prefix
+    @editor.write_register('old', :char)
+    assert_edit '  a|z', "\"_Sx\e", '  x|z'
+    assert_equal 'old', @editor.read_register.text
+    assert_edit '  a|z', "Sx\e", '  x|z'
+    assert_equal ['  a', :line], @editor.read_register.to_a
+  end
 end

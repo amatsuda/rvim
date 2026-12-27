@@ -41,14 +41,10 @@ module Rvim
     def change(editor, sel)
       mode = sel.mode
       yank(editor, sel, op: :change)
-      buffer = editor.buffer_of_lines
 
       case mode
       when :line
-        # Replace deleted block with one empty line, cursor there.
-        buffer.slice!(sel.start_line, sel.end_line - sel.start_line + 1)
-        buffer.insert(sel.start_line, String.new('', encoding: editor.encoding))
-        editor.move_cursor_to(sel.start_line, 0)
+        editor.reopen_lines(sel.start_line, sel.end_line - sel.start_line + 1)
       when :char
         delete_char(editor, sel)
       when :block

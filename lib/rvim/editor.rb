@@ -1324,22 +1324,10 @@ module Rvim
       @config.editing_mode = :vi_insert
     end
 
-    # `S` — substitute line: blank out the current line and enter insert at
-    # column 0 (or at the autoindent column if set). Same as `cc`.
+    # `S` — substitute line: same as `cc`.
     private def rvim_substitute_line(key, arg: 1)
-      yanked = []
-      arg.times do |i|
-        li = @line_index + i
-        break if li >= @buffer_of_lines.size
-
-        yanked << (@buffer_of_lines[li] || '').dup
-        @buffer_of_lines[li] = String.new('', encoding: encoding)
-      end
-      write_register(yanked.join("\n"), :line) unless yanked.empty?
-      @byte_pointer = 0
-      sync_current_buffer_lines
+      change_lines_linewise(arg)
       @modified = true
-      @config.editing_mode = :vi_insert
     end
 
     private def rvim_alternate_file(key)
@@ -7728,11 +7716,15 @@ module Rvim
 
     private def change_lines_linewise(count)
       count = [count, @buffer_of_lines.size - @line_index].min
-      cut_lines = @buffer_of_lines.slice!(@line_index, count) || []
-      set_clipboard(cut_lines.join("\n"), :line, op: :change)
-      @buffer_of_lines.insert(@line_index, String.new(encoding: encoding))
-      @byte_pointer = 0
-      @config.editing_mode = :vi_insert
+      set_clipboard(@buffer_of_lines[@line_index, count].join("\n"), :line, op: :change)
+      reopen_lines(@line_index, count)
+    end
+
+    # Replace lines with a single empty one, keeping the indent of the
+    # first, and start inserting there.
+    def reopen_lines(start_line, count)
+      cut_lines = @buffer_of_lines.slice!(start_line, count)
+      open_line_at(start_line, auto_indent_of(cut_lines.first || ''))
     end
 
     private def rvim_paste_after(key, arg: 1)
