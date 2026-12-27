@@ -2,7 +2,41 @@
 
 module Rvim
   module Search
+    # Where to put the cursor, relative to the match: count characters from
+    # its :start or :end, or count lines below it, in :line.
+    Offset = Struct.new(:base, :count) do
+      def line? = base == :line
+      def end? = base == :end
+    end
+
+    # What was typed after / or ?, up to a `;` with another search.
+    Query = Struct.new(:pattern, :offset, :next_direction, :next_text, keyword_init: true)
+
+    OFFSET = /\A(?:(?<base>[esb])(?<chars>[+-]?\d*)|(?<lines>[+-]?\d*))(?:;(?<next>[\/?])(?<text>.*))?\z/
+
     module_function
+
+    # Split `pattern/offset`. When what follows the delimiter isn't an offset,
+    # as in `/usr/bin`, all of it is the pattern.
+    def parse(text, direction)
+      delimiter = direction == :forward ? '/' : '?'
+      pattern = text[/\A(?:\\.|\[(?:\\.|[^\]\\])+\]|[^#{delimiter}\\])*/]
+      m = OFFSET.match(text[(pattern.length + 1)..]) if pattern.length < text.length
+      return Query.new(pattern: text) unless m
+
+      offset = if m[:base]
+                 Offset.new(m[:base] == 'e' ? :end : :start, signed_count(m[:chars]))
+               elsif !m[:lines].empty?
+                 Offset.new(:line, signed_count(m[:lines]))
+               end
+      Query.new(pattern: pattern, offset: offset, next_text: m[:text],
+                next_direction: m[:next] && (m[:next] == '/' ? :forward : :backward))
+    end
+
+    # A sign alone means one.
+    def signed_count(str)
+      %w[+ -].include?(str) ? "#{str}1".to_i : str.to_i
+    end
 
     def scan(buffer_of_lines, pattern_str, ignorecase: false)
       pattern = compile(pattern_str, ignorecase: ignorecase)

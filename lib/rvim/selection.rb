@@ -125,6 +125,12 @@ module Rvim
                    inner: from...to, columns: columns, text: text)
     end
 
+    # The first byte of the character that byte_pointer is in.
+    def self.start_of_char_at(line, byte_pointer)
+      byte_pointer -= 1 while byte_pointer.positive? && line.getbyte(byte_pointer).to_i & 0xC0 == 0x80
+      byte_pointer
+    end
+
     # Byte position one past the last byte of the character that starts at
     # `byte_pointer`. For ASCII this is byte_pointer + 1; for multibyte it
     # advances by the codepoint size, so subsequent byteslice calls always
