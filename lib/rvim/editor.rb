@@ -5530,6 +5530,16 @@ module Rvim
       ts.positive? ? ts : 8
     end
 
+    # What fills the screen columns from...to: tabs as far as possible or,
+    # with 'expandtab', only spaces.
+    def blanks_between(from, to, tabstop = tab_columns)
+      first_stop = (from / tabstop + 1) * tabstop
+      return ' ' * (to - from) if @settings.get(:expandtab) || to < first_stop
+
+      tabs, spaces = (to - first_stop).divmod(tabstop)
+      "\t" * (tabs + 1) + ' ' * spaces
+    end
+
     # Insert text at a screen column. A tab there is split into spaces, a
     # wide character is moved to the right. Short lines are extended.
     private def insert_at_column(line, vcol, text)

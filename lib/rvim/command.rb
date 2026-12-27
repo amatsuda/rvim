@@ -1026,15 +1026,40 @@ module Rvim
       editor.instance_variable_set(:@search_pattern, nil)
     end
 
+    # Redo the blanks that contain a tab, or with ! also runs of spaces, for
+    # the new 'tabstop' and 'expandtab'. The text stays in its columns.
     def self.execute_retab(editor, parsed)
-      width = parsed.arg.to_s.strip
-      n = width.empty? ? editor.settings.get(:shiftwidth) : width.to_i
-      n = 1 if n.nil? || n <= 0
-      spaces = ' ' * n
-      editor.buffer_of_lines.each_with_index do |line, i|
-        editor.buffer_of_lines[i] = line.gsub("\t", spaces)
+      arg = parsed.arg.to_s.strip
+      unless arg.match?(/\A\d*\z/)
+        editor.status_message = "E475: Invalid argument: #{arg}"
+        return
       end
-      editor.modified = true
+
+      old_width = editor.tab_columns
+      new_width = arg.to_i.positive? ? arg.to_i : old_width
+      first, last = parsed.range ? resolve_sub_range(editor, parsed.range) : [0, editor.buffer_of_lines.size - 1]
+      (first..last).each do |i|
+        line = editor.buffer_of_lines[i]
+        retabbed = retab_line(editor, line, old_width, new_width, spaces_too: parsed.bang)
+        next if retabbed == line
+
+        editor.buffer_of_lines[i] = String.new(retabbed, encoding: line.encoding)
+        editor.modified = true
+      end
+      editor.settings.set(:tabstop, new_width)
+    end
+
+    def self.retab_line(editor, line, old_width, new_width, spaces_too:)
+      return line unless line.include?("\t") || (spaces_too && line.include?('  '))
+
+      runs = Rvim::Selection.cells(line, old_width).chunk_while { |a, b| [a, b].all? { |c| [' ', "\t"].include?(c.text) } }
+      runs.map do |cells|
+        text = cells.map(&:text).join
+        next text unless text.include?("\t") || (spaces_too && text.match?(/\A {2,}\z/))
+
+        blanks = editor.blanks_between(cells.first.vcol, cells.last.end_vcol + 1, new_width)
+        text.include?("\t") || blanks.length < text.length ? blanks : text
+      end.join
     end
 
     def self.execute_cd(editor, parsed)

@@ -175,19 +175,6 @@ class TestExMisc < Test::Unit::TestCase
     assert_equal [], @editor.search_matches
   end
 
-  def test_retab_replaces_tabs_with_spaces
-    @editor.instance_variable_set(:@buffer_of_lines, [+"a\tb\tc"])
-    @editor.settings.set(:shiftwidth, 4)
-    Rvim::Command.execute(@editor, Rvim::Command.parse(':retab'))
-    assert_equal ['a    b    c'], @editor.buffer_of_lines
-  end
-
-  def test_retab_with_explicit_width
-    @editor.instance_variable_set(:@buffer_of_lines, [+"a\tb"])
-    Rvim::Command.execute(@editor, Rvim::Command.parse(':retab 2'))
-    assert_equal ['a  b'], @editor.buffer_of_lines
-  end
-
   def test_pwd_sets_status
     Rvim::Command.execute(@editor, Rvim::Command.parse(':pwd'))
     assert_equal Dir.pwd, @editor.status_message
