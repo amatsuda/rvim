@@ -133,62 +133,48 @@ module Rvim
     def word(editor, inclusive:, big:)
       line_index = editor.line_index
       line = editor.buffer_of_lines[line_index] || ''
-      return nil if line.bytesize.zero?
+      return nil if line.empty?
 
-      pos = [editor.byte_pointer, line.bytesize - 1].min
-      cls = char_class(line.byteslice(pos, 1), big)
+      classes = line.each_char.map { |ch| char_class(ch, big) }
+      last = classes.size - 1
+      pos = [line.byteslice(0, editor.byte_pointer).to_s.scrub('').length, last].min
+      cls = classes[pos]
 
-      start_byte = pos
-      while start_byte > 0 && char_class(line.byteslice(start_byte - 1, 1), big) == cls
-        start_byte -= 1
-      end
-
-      end_byte = pos
-      while end_byte < line.bytesize - 1 && char_class(line.byteslice(end_byte + 1, 1), big) == cls
-        end_byte += 1
-      end
+      first = pos
+      first -= 1 while first.positive? && classes[first - 1] == cls
+      stop = pos
+      stop += 1 while stop < last && classes[stop + 1] == cls
 
       if inclusive
         if cls == :space
-          # `aw` on whitespace: include the following word run too
-          j = end_byte
-          while j < line.bytesize - 1 && char_class(line.byteslice(j + 1, 1), big) != :space
-            j += 1
-          end
-          end_byte = j
-        else
+          # `aw` on whitespace: include the following word too
+          following = classes[stop + 1]
+          stop += 1 while stop < last && classes[stop + 1] == following
+        elsif classes[stop + 1] == :space
           # `aw` on a word: include trailing whitespace, or leading if no trailing
-          if end_byte < line.bytesize - 1 && char_class(line.byteslice(end_byte + 1, 1), big) == :space
-            j = end_byte + 1
-            while j < line.bytesize - 1 && char_class(line.byteslice(j + 1, 1), big) == :space
-              j += 1
-            end
-            end_byte = j
-          elsif start_byte > 0 && char_class(line.byteslice(start_byte - 1, 1), big) == :space
-            j = start_byte - 1
-            while j > 0 && char_class(line.byteslice(j - 1, 1), big) == :space
-              j -= 1
-            end
-            start_byte = j
-          end
+          stop += 1 while stop < last && classes[stop + 1] == :space
+        else
+          first -= 1 while first.positive? && classes[first - 1] == :space
         end
       end
 
-      Rvim::Selection.from(:char, [line_index, start_byte], [line_index, end_byte], editor.buffer_of_lines)
+      start_col = line[0, first].bytesize
+      end_col = line[0, stop].bytesize
+      Rvim::Selection.from(:char, [line_index, start_col], [line_index, end_col], editor.buffer_of_lines)
     end
 
-    def char_class(byte_slice, big)
-      return :space if byte_slice.nil? || byte_slice.empty?
+    # Runs of the same class make up a word. Like vim, Japanese text is
+    # divided where the script changes.
+    def char_class(char, big)
+      return :space if char.match?(/\s/)
+      return :word if big
 
-      ch = byte_slice
-      if big
-        ch =~ /\s/ ? :space : :word
-      else
-        case ch
-        when /\s/ then :space
-        when /\w/ then :word
-        else :punct
-        end
+      case char
+      when /[\u3040-\u309F]/ then :hiragana
+      when /[\u30A0-\u30FF]/ then :katakana
+      when /\p{Han}/ then :han
+      when /[[:word:]]/ then :word
+      else :punct
       end
     end
 
