@@ -30,14 +30,20 @@ module Rvim
         delete_lines(editor, sel)
       when :char
         delete_char(editor, sel)
+        keep_cursor_on_line(editor, sel.start_line, sel.start_col)
       when :block
         col = delete_block(editor, sel)
-        # In normal mode the cursor can't stay past the end of the line.
-        last_cell = Rvim::Selection.cells(buffer[sel.start_line], sel.tabstop).last
-        editor.move_cursor_to(sel.start_line, [col, last_cell&.byte.to_i].min)
+        keep_cursor_on_line(editor, sel.start_line, col)
       end
 
       ensure_buffer_nonempty(editor)
+    end
+
+    # In normal mode the cursor can't stay past the end of the line.
+    def keep_cursor_on_line(editor, line_index, col)
+      line = editor.buffer_of_lines[line_index]
+      last = line.bytesize - (line.empty? ? 0 : Reline::Unicode.get_prev_mbchar_size(line, line.bytesize))
+      editor.move_cursor_to(line_index, [col, last].min)
     end
 
     def change(editor, sel)

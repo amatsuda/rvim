@@ -4646,9 +4646,12 @@ module Rvim
         saved_kind = @rvim_pending_case_op
         inclusive = inclusive_motion_key?(key)
         clear_case_pending
+        @rvim_word_motion_eol = false
         super
         post = [@line_index, @byte_pointer]
-        apply_case_motion(saved_kind, pre, post, inclusive: inclusive)
+        word = %w[w W].include?(charify(key.char))
+        post, inclusive = operator_word_end(pre, post, inclusive) if word
+        apply_case_motion(saved_kind, pre, post, inclusive: inclusive, single_char_ok: word && inclusive)
         return
       end
 
@@ -7553,11 +7556,31 @@ module Rvim
       # the first) fails, and so does the operator: vim deletes nothing.
       return if VERTICAL_MOTION_CHARS.include?(ch) && post[0] == pre[0]
 
-      # Vim special case: "dw" on the last word of the line deletes
-      # through end-of-line (advance_word_start flags the fallback).
-      inclusive = true if @rvim_word_motion_eol
+      post, inclusive, whole_lines = operator_word_end(pre, post, inclusive) if %w[w W].include?(ch)
       @rvim_word_motion_eol = false
-      apply_op_to_range(op, pre, post, kind: linewise ? :line : :char, inclusive: inclusive, motion: ch)
+      # On the last character of a line the range is only that character.
+      single_char_ok = inclusive && %w[w W e E].include?(ch) && !@buffer_of_lines[pre[0]].empty?
+
+      apply_op_to_range(op, pre, post, kind: linewise || whole_lines ? :line : :char,
+                                       inclusive: inclusive, motion: ch, single_char_ok: single_char_ok)
+    end
+
+    # Where an operator with w or W ends. When the motion went on to another
+    # line, that is the end of the line with the last word, and not the
+    # first word of the next line. Returns the position, whether it is
+    # included, and whether the operator applies to whole lines.
+    private def operator_word_end(pre, post, inclusive)
+      return [post, true, false] if @rvim_word_motion_eol # end of the buffer
+
+      before = @buffer_of_lines[post[0]].byteslice(0, post[1])
+      return [post, inclusive, false] if post[0] <= pre[0] || !before.match?(/\A\s*\z/)
+
+      li = post[0] - 1
+      li -= 1 while li > pre[0] && @buffer_of_lines[li].match?(/\A\s+\z/)
+      line = @buffer_of_lines[li]
+      return [[li, 0], true, li == pre[0]] if line.empty?
+
+      [[li, line.bytesize - last_mbchar_size(line)], true, false]
     end
 
     private def defer_operator(op, pre, first_ch, linewise)
@@ -7695,8 +7718,8 @@ module Rvim
       end
     end
 
-    private def apply_case_motion(kind, pre, post, inclusive: false)
-      return if pre == post
+    private def apply_case_motion(kind, pre, post, inclusive: false, single_char_ok: false)
+      return if pre == post && !single_char_ok
 
       forward = (pre <=> post) <= 0
       start_pos, end_pos = forward ? [pre, post] : [post, pre]
