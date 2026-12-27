@@ -7578,10 +7578,11 @@ module Rvim
       consume_pending_register
       return vi_paste_next(key, arg: arg) unless entry
 
+      content = repeated_register_text(entry, arg)
       case entry.kind
-      when :line then paste_lines_after(entry.text)
-      when :char then paste_char_after(entry.text)
-      when :block then paste_block(entry.text, after: true)
+      when :line then paste_lines_after(content)
+      when :char then paste_char_after(content)
+      when :block then paste_block(content, after: true)
       else vi_paste_next(key, arg: arg)
       end
     end
@@ -7591,11 +7592,20 @@ module Rvim
       consume_pending_register
       return vi_paste_prev(key, arg: arg) unless entry
 
+      content = repeated_register_text(entry, arg)
       case entry.kind
-      when :line then paste_lines_before(entry.text)
-      when :char then paste_char_before(entry.text)
-      when :block then paste_block(entry.text, after: false)
+      when :line then paste_lines_before(content)
+      when :char then paste_char_before(content)
+      when :block then paste_block(content, after: false)
       else vi_paste_prev(key, arg: arg)
+      end
+    end
+
+    private def repeated_register_text(entry, count)
+      case entry.kind
+      when :block then Array(entry.text).map { |row| row.to_s * count }
+      when :line then ([entry.text.to_s] * count).join("\n")
+      else entry.text.to_s * count
       end
     end
 
@@ -7620,13 +7630,8 @@ module Rvim
 
       line = sel.start_line
       col = [sel.start_col, (@buffer_of_lines[line] || '').bytesize].min
-      rows = if entry.kind == :block
-               Array(entry.text).map { |row| row.to_s * count }
-             else
-               text = ensure_utf8(entry.text.to_s)
-               text = entry.kind == :line ? ([text] * count).join("\n") : text * count
-               text.empty? ? [''] : text.split("\n", -1)
-             end
+      rows = repeated_register_text(entry, count)
+      rows = rows.empty? ? [''] : ensure_utf8(rows).split("\n", -1) unless entry.kind == :block
 
       if sel.linewise?
         insert_rows(line, rows)
