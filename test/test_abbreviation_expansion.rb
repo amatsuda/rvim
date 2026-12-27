@@ -52,4 +52,17 @@ class TestAbbreviationExpansion < Test::Unit::TestCase
     assert_insert 'x yz', "w3ifoo \e", 'x bar bar bar yz'
     assert_insert 'x yz', "wC foo\e.", 'x  ba bar'
   end
+
+  def test_short_command_names
+    %w[ab abb ia iab iabbrev norea noreab inorea inoreabb].each do |name|
+      assert_edit 'x', ":#{name} foo bar\rA foo\e", 'x bar'
+    end
+    assert_edit 'x', ":iab foo bar\r:iunab foo\rA foo\e", 'x foo'
+  end
+
+  def test_command_line
+    assert_edit 'ab|cb', ":cab S s/b/X/\r:S\r", 'aX|cb'
+    assert_edit 'ab|cb', ":cab S s/b/X/\r:S\ex", 'b|cb'
+    assert_edit 'ab S', ":cab S Q\r/S\r", 'ab S', [0, 3]
+  end
 end

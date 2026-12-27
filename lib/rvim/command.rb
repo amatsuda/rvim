@@ -254,15 +254,15 @@ module Rvim
              when 'cnoremap', 'cno' then :cnoremap
              when 'cunmap', 'cun' then :cunmap
              when 'cmapclear', 'cmapc' then :cmapclear
-             when 'abbreviate', 'abbrev', 'ab' then :abbrev
-             when 'iabbrev', 'iab' then :iabbrev
-             when 'cabbrev', 'ca' then :cabbrev
-             when 'noreabbrev', 'norea' then :noreabbrev
-             when 'inoreabbrev', 'inoreab' then :inoreabbrev
-             when 'cnoreabbrev', 'cnorea' then :cnoreabbrev
-             when 'unabbreviate', 'una' then :unabbrev
-             when 'iunabbrev', 'iuna' then :iunabbrev
-             when 'cunabbrev', 'cuna' then :cunabbrev
+             when 'abbreviate', 'abbreviat', 'abbrevia', 'abbrevi', 'abbrev', 'abbre', 'abbr', 'abb', 'ab' then :abbrev
+             when 'iabbrev', 'iabbre', 'iabbr', 'iabb', 'iab', 'ia' then :iabbrev
+             when 'cabbrev', 'cabbre', 'cabbr', 'cabb', 'cab', 'ca' then :cabbrev
+             when 'noreabbrev', 'noreabbre', 'noreabbr', 'noreabb', 'noreab', 'norea' then :noreabbrev
+             when 'inoreabbrev', 'inoreabbre', 'inoreabbr', 'inoreabb', 'inoreab', 'inorea' then :inoreabbrev
+             when 'cnoreabbrev', 'cnoreabbre', 'cnoreabbr', 'cnoreabb', 'cnoreab', 'cnorea' then :cnoreabbrev
+             when 'unabbreviate', 'unabbreviat', 'unabbrevia', 'unabbrevi', 'unabbrev', 'unabbre', 'unabbr', 'unabb', 'unab', 'una' then :unabbrev
+             when 'iunabbrev', 'iunabbre', 'iunabbr', 'iunabb', 'iunab', 'iuna' then :iunabbrev
+             when 'cunabbrev', 'cunabbre', 'cunabbr', 'cunabb', 'cunab', 'cuna' then :cunabbrev
              when 'abclear', 'abc' then :abclear
              when 'iabclear', 'iabc' then :iabclear
              when 'cabclear', 'cabc' then :cabclear

@@ -6291,6 +6291,7 @@ module Rvim
       case ch
       when "\r", "\n"
         clear_cmdline_completion
+        maybe_expand_cmdline_abbreviation(ch) if @prompt_mode == :ex
         execute_prompt
         return
       when "\e"
@@ -6308,9 +6309,9 @@ module Rvim
         clear_history_cursor
       else
         clear_cmdline_completion
+        maybe_expand_cmdline_abbreviation(ch.to_s) if @prompt_mode == :ex
         @prompt_buffer << ch.to_s
         clear_history_cursor
-        maybe_expand_cmdline_abbreviation(ch.to_s) if @prompt_mode == :ex
       end
       refresh_incremental_search
     end
@@ -6343,17 +6344,13 @@ module Rvim
       true
     end
 
+    # Expand the abbreviation that ch, not added to the command line yet, ends.
     private def maybe_expand_cmdline_abbreviation(ch)
       return if @abbreviations.nil? || @abbreviations.empty?(:cmdline)
       return unless word_terminator?(ch)
 
-      detection = @abbreviations.detect(@prompt_buffer, @prompt_buffer.bytesize, :cmdline)
-      return unless detection
-
-      word_start, word_end, entry = detection
-      head = @prompt_buffer.byteslice(0, word_start) || +''
-      tail = @prompt_buffer.byteslice(word_end, @prompt_buffer.bytesize - word_end) || +''
-      @prompt_buffer = +(head + entry.rhs + tail)
+      word_start, _, entry = @abbreviations.find(@prompt_buffer, @prompt_buffer.bytesize, :cmdline)
+      @prompt_buffer = +(@prompt_buffer.byteslice(0, word_start) + entry.rhs) if entry
     end
 
     private def cmdline_complete(direction)
