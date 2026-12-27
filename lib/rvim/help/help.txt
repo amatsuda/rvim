@@ -42,6 +42,8 @@ EX COMMANDS                                             *ex-commands*
   :q              quit                                  *:q*
   :wq             write and quit                        *:wq*
   :e {file}       edit file                             *:e*
+  :e              read the file again                   *:edit*
+  :e!             same, and discard unsaved changes     *:edit!*
   :sp :vsp        horizontal/vertical split             *:sp* *:vsp*
   :tabnew         new tab                               *:tabnew*
   :set {opt}      set option                            *:set*

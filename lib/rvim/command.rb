@@ -476,8 +476,13 @@ module Rvim
       when :change_lines
         editor.start_ex_input(:change, range: parsed.range, line_number: parsed.line_number)
       when :e
-        if parsed.arg.nil? || parsed.arg.empty?
+        arg = parsed.arg.to_s.strip
+        current = editor.filepath
+        if arg.empty? && current.nil?
           editor.status_message = 'E32: No file name'
+        elsif arg.empty? || (current && File.expand_path(arg) == File.expand_path(current))
+          editor.reload_file(discard_changes: parsed.bang)
+          editor.instance_variable_get(:@config).editing_mode = :vi_command
         else
           editor.open(parsed.arg)
           # :edit always lands you in normal mode (matches vim).

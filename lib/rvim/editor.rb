@@ -385,6 +385,31 @@ module Rvim
       end
     end
 
+    # :edit on the current file: read it again. The undo history is kept,
+    # so the text from before can be brought back.
+    def reload_file(discard_changes: false)
+      if @modified && !discard_changes
+        @status_message = 'E37: No write since last change (add ! to override)'
+        return false
+      end
+      unless File.file?(@filepath)
+        @status_message = "E484: Can't open file #{@filepath}"
+        return false
+      end
+
+      save_current_buffer
+      line_count = @buffer_of_lines.size
+      @current_buffer.reload(encoding: encoding)
+      @buffer_of_lines = @current_buffer.lines
+      @line_index = @current_buffer.line_index
+      @byte_pointer = Rvim::DisplayMotion.snap_back_to_char_boundary(current_line, @current_buffer.byte_pointer)
+      @modified = @current_buffer.modified = false
+      # Folds are line ranges, which may not exist any more.
+      @folds = @current_buffer.folds = Rvim::Folds.new if line_count != @buffer_of_lines.size
+      @autocommands&.fire(:bufread, @filepath.to_s, self)
+      true
+    end
+
     private def load_persistent_undo(path)
       data = Rvim::UndoFile.read(path)
       return unless data
