@@ -5288,7 +5288,7 @@ module Rvim
       @waiting_proc = lambda do |reg_key, _sym|
         @waiting_proc = nil
         ch = reg_key.is_a?(Integer) ? reg_key.chr : reg_key.to_s
-        @pending_register = ch if ch =~ /\A[a-zA-Z0-9"+%_]\z/
+        @pending_register = ch if ch =~ /\A[a-zA-Z0-9"+%_:]\z/
       end
     end
 
@@ -5897,8 +5897,8 @@ module Rvim
       if name == '+'
         write_system_clipboard(text, kind)
       end
-      if name == '%'
-        @status_message = 'E354: Invalid register name: %'
+      if name == '%' || name == ':' # read-only
+        @status_message = "E354: Invalid register name: #{name}"
         return
       end
       @registers.write(name, text, kind)
@@ -5946,6 +5946,9 @@ module Rvim
       end
       if n == '%'
         return Rvim::RegisterEntry.new(@filepath.to_s, :char)
+      end
+      if n == ':' # the last `:` command
+        return Rvim::RegisterEntry.new(@ex_history.last.to_s, :char)
       end
       @registers.read(n)
     end
