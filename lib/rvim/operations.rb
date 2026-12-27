@@ -275,11 +275,73 @@ module Rvim
     end
 
     def shift_right(editor, sel, count: 1)
+      return shift_block(editor, sel, count) if sel.blockwise?
+
       shift_range(editor, sel.start_line, sel.end_line, count)
     end
 
     def shift_left(editor, sel, count: 1)
+      return shift_block(editor, sel, -count) if sel.blockwise?
+
       shift_range(editor, sel.start_line, sel.end_line, -count)
+    end
+
+    # Move the text from the left edge of a block on, by adding or removing
+    # blanks there. Lines that end before the block stay as they are.
+    def shift_block(editor, sel, levels)
+      (sel.start_line..sel.end_line).each do |li|
+        line = editor.buffer_of_lines[li]
+        cells = Rvim::Selection.cells(line, sel.tabstop)
+        next if cells.sum(&:width) < sel.start_vcol
+
+        at = cells.index { |c| c.end_vcol >= sel.start_vcol } || cells.size
+        shifted = if levels.positive?
+                    widen_blanks(editor, line, cells, at, levels * shift_width(editor))
+                  else
+                    narrow_blanks(line, cells, at, sel.start_vcol, -levels * shift_width(editor))
+                  end
+        editor.buffer_of_lines[li] = String.new(shifted, encoding: editor.encoding)
+      end
+
+      cells = Rvim::Selection.cells(editor.buffer_of_lines[sel.start_line], sel.tabstop)
+      cell = cells.find { |c| c.end_vcol >= sel.start_vcol } || cells.last
+      editor.move_cursor_to(sel.start_line, cell&.byte.to_i)
+    end
+
+    # Add columns to the blanks around cells[at], which may be none.
+    def widen_blanks(editor, line, cells, at, columns)
+      first = at
+      first -= 1 while first.positive? && blank_cell?(cells[first - 1])
+      last = at
+      last += 1 while blank_cell?(cells[last])
+      total = cells.sum(&:width)
+      from = cells[first]&.vcol || total
+      to = cells[last]&.vcol || total
+      line.byteslice(0, cells[first]&.byte || line.bytesize) +
+        editor.blanks_between(from, to + columns) +
+        line.byteslice((cells[last]&.byte || line.bytesize)..)
+    end
+
+    # Remove up to columns of the blanks that follow the screen column vcol.
+    def narrow_blanks(line, cells, at, vcol, columns)
+      last = at
+      last += 1 while blank_cell?(cells[last])
+      return line if last == at
+
+      text_vcol = cells[last]&.vcol || cells.sum(&:width)
+      target = [text_vcol - columns, vcol].max
+      kept = cells.take_while { |c| c.end_vcol < target }
+      line.byteslice(0, kept.last&.end_byte.to_i) + ' ' * (target - kept.sum(&:width)) +
+        line.byteslice((cells[last]&.byte || line.bytesize)..)
+    end
+
+    def blank_cell?(cell)
+      !cell.nil? && [' ', "\t"].include?(cell.text)
+    end
+
+    def shift_width(editor)
+      sw = editor.settings.get(:shiftwidth).to_i
+      sw.positive? ? sw : editor.tab_columns
     end
 
     # Shift lines first..last by +levels+ shiftwidths (negative = left).
@@ -288,10 +350,8 @@ module Rvim
     # can unindent tab-indented code and `>>` respects noexpandtab.
     # Blank lines aren't indented, like vim.
     def shift_range(editor, first, last, levels)
-      ts = editor.settings.get(:tabstop).to_i
-      ts = 8 if ts <= 0
-      sw = editor.settings.get(:shiftwidth).to_i
-      sw = ts if sw <= 0
+      ts = editor.tab_columns
+      sw = shift_width(editor)
       expand = editor.settings.get(:expandtab)
       (first..last).each do |i|
         line = editor.buffer_of_lines[i]
