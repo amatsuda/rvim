@@ -41,4 +41,21 @@ class TestUndoSteps < Test::Unit::TestCase
   def test_insert_longer_than_the_history
     assert_edit 'xy', "i#{'a' * 250}\eu", 'xy'
   end
+
+  def test_dot
+    assert_edit 'abcdefgh', 'x.u', 'bcdefgh'
+    assert_edit 'abcdefgh', 'x.uu', 'abcdefgh'
+    assert_edit 'abcdefgh', "x.u\x12", 'cdefgh'
+    assert_edit 'abcdefgh', 'vld2.u', 'cdefgh'
+    assert_edit 'a|b|c|d', 'dd.u', 'b|c|d'
+    assert_edit 'xy', "ihi\e3.u", 'hixy'
+    assert_edit 'a|b', "ohi\e.u", 'a|hi|b'
+  end
+
+  def test_macro
+    assert_edit 'abcdef', 'qqxq@qu', 'bcdef'
+    assert_edit 'abcdef', 'qqxq@quu', 'abcdef'
+    assert_edit 'abcdef', 'qqxq2@qu', 'bcdef'
+    assert_edit 'abcdef', 'qqxlxq@qu', 'bdef'
+  end
 end

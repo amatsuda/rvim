@@ -5016,6 +5016,18 @@ module Rvim
       @undo_redo_index = @undo_redo_history.size - 1
     end
 
+    # Run a block that replays keys through `update` from within a key
+    # handler.
+    private def as_one_undo_step
+      base = undo_base
+      yield
+      collapse_undo_since(base)
+      # The replayed keys have been recorded. Keep Reline from recording
+      # them again for the key that started the replay, which would leave
+      # an undo step that changes nothing.
+      @restoring = true
+    end
+
     private def maybe_expand_insert_abbreviation(key)
       return if @abbreviations.nil? || @abbreviations.empty?(:insert)
       return unless editing_mode_label == :vi_insert
@@ -5288,7 +5300,7 @@ module Rvim
         @replaying = true
         saved_arg = @vi_arg
         @vi_arg = nil
-        count.times { keys.each { |k| update(k) } }
+        as_one_undo_step { count.times { keys.each { |k| update(k) } } }
         @vi_arg = saved_arg
         @replaying = false
       end
@@ -5305,9 +5317,7 @@ module Rvim
       end
       @replaying = true
       @vi_arg = nil # don't double-apply the count to each replayed key
-      count.times do
-        keys.each { |k| update(k) }
-      end
+      as_one_undo_step { count.times { keys.each { |k| update(k) } } }
     ensure
       @replaying = false
     end
