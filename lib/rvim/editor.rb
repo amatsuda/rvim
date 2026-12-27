@@ -1105,29 +1105,77 @@ module Rvim
       head = cur_line.byteslice(0, @byte_pointer) || +''
       tail = cur_line.byteslice(@byte_pointer, cur_line.bytesize - @byte_pointer) || +''
 
-      paste = @settings.get(:paste)
-      ai = @settings.get(:autoindent)
-      si = @settings.get(:smartindent)
-      indent = (!paste && (ai || si)) ? cur_line[/\A[ \t]*/].to_s.dup : ''
-
-      if !paste && si
-        sw = @settings.get(:shiftwidth).to_i
-        sw = 2 if sw <= 0
-        if head.rstrip.end_with?('{')
-          indent << (' ' * sw)
-        end
-        if tail.lstrip.start_with?('}')
-          remove = [sw, indent.length].min
-          indent = indent[0...indent.length - remove].to_s
-        end
+      indent = auto_indent_of(cur_line)
+      if smart_indent?
+        indent += smart_indent_step if head.rstrip.end_with?('{')
+        indent = indent[0, [indent.length - smart_indent_step.length, 0].max] if tail.lstrip.start_with?('}')
       end
+      head = +'' if untouched_auto_indent?
 
       @buffer_of_lines[@line_index] = String.new(head, encoding: encoding)
       new_line = String.new(indent + tail, encoding: encoding)
       @buffer_of_lines.insert(@line_index + 1, new_line)
       @line_index += 1
       @byte_pointer = indent.bytesize
+      remember_auto_indent
       @modified = true
+    end
+
+    private def auto_indent_of(line)
+      return '' if @settings.get(:paste)
+      return '' unless @settings.get(:autoindent) || @settings.get(:smartindent)
+
+      line[/\A[ \t]*/].to_s
+    end
+
+    private def smart_indent?
+      @settings.get(:smartindent) && !@settings.get(:paste)
+    end
+
+    private def smart_indent_step
+      sw = @settings.get(:shiftwidth).to_i
+      ' ' * (sw.positive? ? sw : 2)
+    end
+
+    # With 'smartindent', a `}` typed as the first character of a line
+    # gets the indent of the line with the matching `{`.
+    private def align_closing_brace(key)
+      return unless charify(key.char) == '}' && smart_indent? && !@in_pasting
+
+      line = @buffer_of_lines[@line_index] || ''
+      return unless line.match?(/\A[ \t]+\}/) && @byte_pointer == line.index('}') + 1
+
+      depth = 1
+      (@line_index - 1).downto(0) do |i|
+        @buffer_of_lines[i].scan(/[{}]/).reverse_each do |brace|
+          depth += brace == '}' ? 1 : -1
+          next unless depth.zero?
+
+          indent = auto_indent_of(@buffer_of_lines[i])
+          @buffer_of_lines[@line_index] = String.new(indent + line.lstrip, encoding: encoding)
+          @byte_pointer = indent.bytesize + 1
+          return
+        end
+      end
+    end
+
+    # An indent that was inserted automatically goes away again when
+    # nothing is typed after it, rather than leaving trailing blanks.
+    private def remember_auto_indent
+      line = @buffer_of_lines[@line_index]
+      @auto_indent = line.match?(/\A[ \t]+\z/) ? [@line_index, line.dup] : nil
+    end
+
+    private def untouched_auto_indent?
+      !@auto_indent.nil? && @auto_indent == [@line_index, @buffer_of_lines[@line_index]]
+    end
+
+    private def drop_untouched_auto_indent
+      if untouched_auto_indent?
+        @buffer_of_lines[@line_index] = String.new(encoding: encoding)
+        @byte_pointer = 0
+      end
+      @auto_indent = nil
     end
 
     private def rvim_insert_tab(key, arg: 1)
@@ -4353,6 +4401,7 @@ module Rvim
       end
       if was_insert
         @config.editing_mode = :vi_command
+        drop_untouched_auto_indent
         # In insert mode the cursor sits BETWEEN chars; in command
         # mode it sits ON a char. When leaving insert past the end
         # of the line (cursor at line.bytesize), clamp back to the
@@ -4607,6 +4656,7 @@ module Rvim
         super
         @modified = true if pre_buffer.changed?(@buffer_of_lines)
         maybe_expand_insert_abbreviation(key)
+        align_closing_brace(key) if pre_mode == :vi_insert
       end
 
       sync_current_buffer_lines
@@ -4918,6 +4968,7 @@ module Rvim
         @replace_mode = false
         @replace_originals = nil
         finalize_block_insert
+        drop_untouched_auto_indent
         finish_counted_insert
         collapse_undo_since(@insert_undo_base)
         @insert_undo_base = nil
@@ -4945,7 +4996,9 @@ module Rvim
       open_line = OPEN_LINE_COMMANDS.include?(key.method_symbol)
       return unless open_line || INSERT_COMMANDS.include?(key.method_symbol)
 
-      head, tail = split_line_at(@line_index, @byte_pointer)
+      # An opened line is repeated whole, including its indent.
+      head, tail = split_line_at(@line_index, open_line ? 0 : @byte_pointer)
+      tail = '' if open_line
       @counted_insert = {
         count: count,
         open_line: open_line,
@@ -7355,15 +7408,24 @@ module Rvim
     end
 
     private def rvim_open_below(key)
-      @buffer_of_lines.insert(@line_index + 1, String.new(encoding: encoding))
-      @line_index += 1
-      @byte_pointer = 0
-      @config.editing_mode = :vi_insert
+      line = @buffer_of_lines[@line_index] || ''
+      indent = auto_indent_of(line)
+      indent += smart_indent_step if smart_indent? && line.rstrip.end_with?('{')
+      open_line_at(@line_index + 1, indent)
     end
 
     private def rvim_open_above(key)
-      @buffer_of_lines.insert(@line_index, String.new(encoding: encoding))
-      @byte_pointer = 0
+      line = @buffer_of_lines[@line_index] || ''
+      indent = auto_indent_of(line)
+      indent += smart_indent_step if smart_indent? && line.lstrip.start_with?('}')
+      open_line_at(@line_index, indent)
+    end
+
+    private def open_line_at(index, indent)
+      @buffer_of_lines.insert(index, String.new(indent, encoding: encoding))
+      @line_index = index
+      @byte_pointer = indent.bytesize
+      remember_auto_indent
       @config.editing_mode = :vi_insert
     end
 
