@@ -4631,7 +4631,10 @@ module Rvim
         # A pending prefix (`"`, `f`, ...) gets its character first, so the
         # `a` in `"ap` or the `d` in `fd` isn't run as a visual command.
         visual_size = selection_size
+        visual_end = [@line_index, @byte_pointer]
         if @waiting_proc.nil? && intercept_visual_key(key)
+          # Operators move the cursor before they leave visual mode.
+          @last_visual[:last_end] = visual_end if @visual_mode.nil? && @last_visual
           @last_visual_size = visual_size if @visual_mode.nil? && !VISUAL_END_KEYS.include?(charify(key.char))
           # Reline's input_key was bypassed, so push undo manually.
           push_undo_redo(true) if pre_buffer.changed?(@buffer_of_lines)
