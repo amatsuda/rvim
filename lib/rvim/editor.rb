@@ -5397,6 +5397,8 @@ module Rvim
     # that count. Others (visual changes) are replayed 3 times.
     COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < > i a I A o O R gI gJ].freeze
 
+    OPERATOR_KEYS = %w[d c < >].freeze
+
     # A count given to `.` replaces the recorded one: turn `"a3x` into `"a2x`.
     # Returns false, leaving keys alone, when the change takes no count.
     private def replace_recorded_count(keys, count)
@@ -5409,6 +5411,10 @@ module Rvim
       name += charify(keys[command + 1].char) if name == 'g' && keys[command + 1]
       return false unless COUNTED_CHANGES.include?(name)
 
+      # The new count also replaces one given to the motion, as in `d2w`.
+      if OPERATOR_KEYS.include?(name) && keys[command + 1] && charify(keys[command + 1].char).match?(/\A[1-9]\z/)
+        keys.delete_at(command + 1) while keys[command + 1] && charify(keys[command + 1].char).match?(/\A\d\z/)
+      end
       keys[start...command] = count.to_s.chars.map { |digit| synthesize_key(digit) }
       true
     end
@@ -7038,7 +7044,7 @@ module Rvim
 
       if pending_op_doubled_key?(ch_str)
         op = @rvim_pending_op
-        count = @rvim_pending_op_count
+        count = take_operator_count
         @rvim_pending_op = nil
         pre_buffer = @buffer_of_lines.map(&:dup)
         apply_op_linewise(op, @line_index, @line_index + count - 1)
@@ -7080,8 +7086,7 @@ module Rvim
       # like vim does instead of feeding the Key to ed_insert (crash).
       return false if sym.nil? || sym == :ed_insert || !respond_to?(sym, true)
 
-      count = @vi_arg && @vi_arg > 0 ? @vi_arg : @rvim_pending_op_count
-      @vi_arg = nil
+      count = take_operator_count
       args_method = method(sym)
       if args_method.arity == 1 || args_method.parameters.none? { |p| p[0] == :key }
         send(sym, key)
@@ -7092,6 +7097,14 @@ module Rvim
     rescue ArgumentError
       send(sym, key) # fallback for methods that take only key
       true
+    end
+
+    # The counts before the operator and before the motion multiply:
+    # `2d3w` deletes six words.
+    private def take_operator_count
+      count = @rvim_pending_op_count * [@vi_arg.to_i, 1].max
+      @vi_arg = nil
+      count
     end
 
     private def pending_op_doubled_key?(ch_str)
@@ -7181,8 +7194,7 @@ module Rvim
       chars = line.byteslice(@byte_pointer..).to_s.each_char.first(2)
       return false if chars.empty? || chars[0].match?(/\s/)
 
-      count = @vi_arg && @vi_arg > 0 ? @vi_arg : @rvim_pending_op_count
-      @vi_arg = nil
+      count = take_operator_count
       pre = [@line_index, @byte_pointer]
       at_word_end = chars[1].nil? || chars[1].match?(/\s/) || (!big && cw_word_class(chars[0]) != cw_word_class(chars[1]))
       remaining = at_word_end ? count - 1 : count

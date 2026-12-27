@@ -55,4 +55,20 @@ class TestDotRepeatCount < Test::Unit::TestCase
     assert_equal 'cde', @editor.read_register('q').text
     assert_repeat LINES, '"_dd.', 'c|d|e|f', 'old'
   end
+
+  def test_operator_and_motion_counts_multiply
+    assert_repeat 'a b c d e f g h', '2d3w', 'g h'
+    assert_repeat LINES, 'd2d', 'c|d|e|f'
+    assert_repeat LINES, '2d2d', 'e|f'
+    assert_repeat LINES, 'd2dx', '|d|e|f'
+    assert_repeat 'a b c d e', "2c2wX\e", 'X e'
+  end
+
+  def test_a_count_on_dot_replaces_the_motion_count
+    assert_repeat 'a b c d e f g h i', 'd2w3.', 'f g h i'
+    assert_repeat 'a b c d e f g h i', '2d2w3.', 'h i'
+    assert_repeat 'a b c d e f g h i j k l', 'd2w3..', 'i j k l'
+    assert_repeat 'a b c d e f g h i', '"qd2w3.', 'f g h i'
+    assert_repeat 'a|b|c|d|e|f|g|h', 'd2j1.', 'f|g|h'
+  end
 end
