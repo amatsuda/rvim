@@ -4638,23 +4638,6 @@ module Rvim
         end
       end
 
-      if @rvim_pending_case_op
-        return if dispatch_case_pending(key)
-
-        # Motion path: dispatch the key normally and apply the op to the delta.
-        pre = [@line_index, @byte_pointer]
-        saved_kind = @rvim_pending_case_op
-        inclusive = inclusive_motion_key?(key)
-        clear_case_pending
-        @rvim_word_motion_eol = false
-        super
-        post = [@line_index, @byte_pointer]
-        word = %w[w W].include?(charify(key.char))
-        post, inclusive = operator_word_end(pre, post, inclusive) if word
-        apply_case_motion(saved_kind, pre, post, inclusive: inclusive, single_char_ok: word && inclusive)
-        return
-      end
-
       if @rvim_pending_format_op
         # 'gqq' = current line; otherwise capture motion.
         ch = key.char
@@ -5566,9 +5549,9 @@ module Rvim
 
     # Commands that take a count themselves, so `3.` can run them once with
     # that count. Others are replayed 3 times.
-    COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < > ! i a I A o O R gI gJ v V].push("\x16").freeze
+    COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < > ! i a I A o O R gI gJ gu gU g~ g? v V].push("\x16").freeze
 
-    OPERATOR_KEYS = %w[d c < > !].freeze
+    OPERATOR_KEYS = %w[d c < > ! gu gU g~ g?].freeze
 
     # A count given to `.` replaces the recorded one: turn `"a3x` into `"a2x`.
     # Returns false, leaving keys alone, when the change takes no count.
@@ -5583,8 +5566,9 @@ module Rvim
       return false unless COUNTED_CHANGES.include?(name)
 
       # The new count also replaces one given to the motion, as in `d2w`.
-      if OPERATOR_KEYS.include?(name) && keys[command + 1] && charify(keys[command + 1].char).match?(/\A[1-9]\z/)
-        keys.delete_at(command + 1) while keys[command + 1] && charify(keys[command + 1].char).match?(/\A\d\z/)
+      motion = command + name.size
+      if OPERATOR_KEYS.include?(name) && keys[motion] && charify(keys[motion].char).match?(/\A[1-9]\z/)
+        keys.delete_at(motion) while keys[motion] && charify(keys[motion].char).match?(/\A\d\z/)
       end
       keys[start...command] = count.to_s.chars.map { |digit| synthesize_key(digit) }
       true
@@ -5664,6 +5648,8 @@ module Rvim
       when :rvim_shift_right_confirm, :rvim_shift_left_confirm
         Rvim::Operations.shift_range(self, sel.start_line, sel.end_line, @vi_waiting_operator == :rvim_shift_right_confirm ? 1 : -1)
         @modified = true
+      when *CASE_OPERATORS.keys
+        apply_case_to_range(@vi_waiting_operator, sel)
       end
     end
 
@@ -5796,6 +5782,10 @@ module Rvim
           push_jump
           @line_index = 0
           @byte_pointer = sol_byte_for(0)
+          return true
+        when *CASE_OPERATORS.values
+          apply_case_to_range(CASE_OPERATORS.key(ch), selection)
+          exit_visual
           return true
         end
         # Unknown g{x} sequence: don't swallow the second key. Let
@@ -6897,11 +6887,11 @@ module Rvim
         when 'N', 'N'.ord
           select_next_search_match(:backward)
         when 'u', 'u'.ord
-          start_case_op(:lowercase, saved_arg)
+          enter_pending_op(:lowercase, saved_arg)
         when 'U', 'U'.ord
-          start_case_op(:uppercase, saved_arg)
+          enter_pending_op(:uppercase, saved_arg)
         when '~', '~'.ord
-          start_case_op(:toggle, saved_arg)
+          enter_pending_op(:toggle, saved_arg)
         when 'd', 'd'.ord
           goto_definition
         when 'r', 'r'.ord
@@ -6925,7 +6915,7 @@ module Rvim
           @g_insert_count = saved_arg
           @config.editing_mode = :vi_insert
         when '?', '?'.ord
-          start_case_op(:rot13, saved_arg)
+          enter_pending_op(:rot13, saved_arg)
         end
       end
     end
@@ -7112,7 +7102,7 @@ module Rvim
 
     private def rvim_tilde(key, arg: 1)
       if @settings.get(:tildeop)
-        start_case_op(:toggle, arg)
+        enter_pending_op(:toggle, arg)
       else
         toggle_case_at_cursor(arg)
       end
@@ -7338,75 +7328,6 @@ module Rvim
       @byte_pointer = Rvim::DisplayMotion.snap_back_to_char_boundary(target, @byte_pointer)
     end
 
-    private def start_case_op(kind, count_arg)
-      @rvim_pending_case_op = kind
-      @rvim_case_count = (count_arg.is_a?(Integer) && count_arg > 0) ? count_arg : 1
-      @rvim_case_textobj_pending = nil
-    end
-
-    private def clear_case_pending
-      @rvim_pending_case_op = nil
-      @rvim_case_count = nil
-      @rvim_case_textobj_pending = nil
-    end
-
-    private def case_pending_letter
-      case @rvim_pending_case_op
-      when :lowercase then 'u'
-      when :uppercase then 'U'
-      when :toggle then '~'
-      when :rot13 then '?'
-      end
-    end
-
-    # Returns true if the key was fully handled (linewise / text-object).
-    # False means it should be treated as a motion: the caller dispatches
-    # via super and applies the case op to the cursor delta.
-    private def dispatch_case_pending(key)
-      ch = key.char
-      kind = @rvim_pending_case_op
-
-      if @rvim_case_textobj_pending
-        inclusive = @rvim_case_textobj_pending == :around
-        range = Rvim::TextObject.find(ch, self, inclusive: inclusive)
-        apply_case_to_range(kind, range) if range
-        clear_case_pending
-        return true
-      end
-
-      # gugu / gUgU / g~g~ / g?g? are the long forms of guu etc.
-      if ch == 'g' && !@rvim_case_g_pending
-        @rvim_case_g_pending = true
-        return true
-      end
-      was_g = @rvim_case_g_pending
-      @rvim_case_g_pending = false
-      if ch == case_pending_letter
-        count = @rvim_case_count || 1
-        apply_linewise_case(kind, count)
-        clear_case_pending
-        return true
-      end
-
-      if was_g
-        clear_case_pending # g{op}g followed by something else: cancel
-        return true
-      end
-
-      if ch == 'i' || ch == 'a'
-        @rvim_case_textobj_pending = (ch == 'a' ? :around : :inner)
-        return true
-      end
-
-      false
-    end
-
-    private def apply_linewise_case(kind, count)
-      end_line = [@line_index + count - 1, @buffer_of_lines.size - 1].min
-      sel = Rvim::Selection.from(:line, [@line_index, 0], [end_line, 0], @buffer_of_lines)
-      apply_case_to_range(kind, sel)
-    end
-
     INCLUSIVE_MOTION_CHARS = %w[$ e E f t %].freeze
 
     private def inclusive_motion_key?(key)
@@ -7467,6 +7388,7 @@ module Rvim
                                when :comment then :vi_comment_confirm
                                when :shift_right then :rvim_shift_right_confirm
                                when :shift_left then :rvim_shift_left_confirm
+                               else @rvim_pending_op
                                end
         @rvim_text_object_pending = ch_str == 'a' ? :around : :inner
         @rvim_pending_op = nil
@@ -7521,9 +7443,12 @@ module Rvim
       when :comment then ch_str == 'c'
       when :shift_right then ch_str == '>'
       when :shift_left then ch_str == '<'
-      else false
+      else ch_str == CASE_OPERATORS[@rvim_pending_op]
       end
     end
+
+    # gu, gU, g~ and g?
+    CASE_OPERATORS = { lowercase: 'u', uppercase: 'U', toggle: '~', rot13: '?' }.freeze
 
     # Operators that always act on whole lines, whatever the motion.
     LINEWISE_OPERATORS = %i[shift_right shift_left].freeze
@@ -7587,8 +7512,13 @@ module Rvim
       inner = @waiting_proc
       @waiting_proc = lambda do |k, sym|
         @waiting_proc = nil
-        inner.arity == 1 ? inner.call(k) : inner.call(k, sym)
         second = k.is_a?(Integer) ? k.chr : k.to_s
+        if first_ch == 'g' && second == CASE_OPERATORS[op] # gUgU is gUU
+          apply_op_linewise(op, @line_index, @line_index + @rvim_last_op_count - 1)
+          next
+        end
+
+        inner.arity == 1 ? inner.call(k) : inner.call(k, sym)
         if @waiting_proc
           # Another prefix level (rare) — chain again.
           defer_operator(op, pre, first_ch, linewise)
@@ -7715,22 +7645,9 @@ module Rvim
       when :comment
         Rvim::Operations.toggle_comment(self, sel)
         @modified = true
+      when *CASE_OPERATORS.keys
+        apply_case_to_range(op, sel)
       end
-    end
-
-    private def apply_case_motion(kind, pre, post, inclusive: false, single_char_ok: false)
-      return if pre == post && !single_char_ok
-
-      forward = (pre <=> post) <= 0
-      start_pos, end_pos = forward ? [pre, post] : [post, pre]
-      # Forward motions are exclusive of the endpoint by default (matches `dw`):
-      # pull `end_pos` back one byte. Inclusive motions (`$`, `e`, `f`, `t`)
-      # keep the endpoint.
-      end_pos = predecessor_position(end_pos) unless inclusive
-      return if end_pos.nil? || (start_pos <=> end_pos) > 0
-
-      sel = Rvim::Selection.from(:char, start_pos, end_pos, @buffer_of_lines)
-      apply_case_to_range(kind, sel) if sel
     end
 
     private def predecessor_position(pos)

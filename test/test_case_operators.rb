@@ -175,8 +175,8 @@ class TestMotionCaseOperators < Test::Unit::TestCase
   def test_pending_state_cleared_after_motion
     buf('Hello')
     fire_g_then('u')
-    assert_equal :lowercase, @editor.instance_variable_get(:@rvim_pending_case_op)
+    assert_equal :lowercase, @editor.instance_variable_get(:@rvim_pending_op)
     @editor.update(k('$'))
-    assert_nil @editor.instance_variable_get(:@rvim_pending_case_op)
+    assert_nil @editor.instance_variable_get(:@rvim_pending_op)
   end
 end
