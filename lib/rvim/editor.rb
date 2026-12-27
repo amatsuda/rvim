@@ -5267,6 +5267,11 @@ module Rvim
       @change_buffer_snapshot = nil
     end
 
+    # `.` doesn't repeat `:` commands, but the last change before them.
+    private def forget_change_being_recorded
+      @change_buffer_snapshot = nil
+    end
+
     private def record_macro_key(key)
       return unless @recording_macro
       return if key.char == 'q' # the terminator stops recording rather than being captured
@@ -5481,7 +5486,7 @@ module Rvim
         end
       end
       @restoring = true # already recorded, see as_one_undo_step
-      @change_buffer_snapshot = nil # not a change for `.` to repeat
+      forget_change_being_recorded
     ensure
       @repeating_ex_command = false
     end
@@ -6396,7 +6401,10 @@ module Rvim
         parsed = Rvim::Command.parse(@prompt_buffer)
         @prompt_mode = nil
         @prompt_buffer = +''
+        repeatable = @filter_prompt
+        @filter_prompt = false
         command_undo_step { Rvim::Command.execute(self, parsed) } if parsed
+        forget_change_being_recorded unless repeatable
       when :search_forward, :search_backward
         commit_search
       when :ex_input
@@ -6405,6 +6413,7 @@ module Rvim
         if @prompt_buffer == '.'
           @prompt_buffer = +''
           command_undo_step { commit_ex_input }
+          forget_change_being_recorded
         else
           append_ex_input_line(@prompt_buffer)
           @prompt_buffer = +''
@@ -6427,6 +6436,7 @@ module Rvim
     end
 
     private def reset_prompt
+      @filter_prompt = false
       @prompt_mode = nil
       @prompt_buffer = +''
     end
@@ -7166,6 +7176,7 @@ module Rvim
       lo = start_line + 1
       hi = end_line + 1
       @prompt_mode = :ex
+      @filter_prompt = true # the `!` operator, which `.` does repeat
       @prompt_buffer = +"#{lo},#{hi}!"
       @status_message = nil
       clear_history_cursor
