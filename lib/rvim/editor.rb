@@ -4953,11 +4953,11 @@ module Rvim
       cur_mode = editing_mode_label
       if pre_mode == :vi_insert && cur_mode == :vi_command
         @last_insert_pos = [@line_index, @byte_pointer]
-        @replace_mode = false
-        @replace_originals = nil
         finalize_block_insert
         drop_untouched_auto_indent
         finish_counted_insert
+        @replace_mode = false
+        @replace_originals = nil
         collapse_undo_since(@insert_undo_base)
         @insert_undo_base = nil
         @autocommands&.fire(:insertleave, @filepath.to_s, self)
@@ -4979,10 +4979,13 @@ module Rvim
     # apart, and repeated, when it ends.
     private def start_counted_insert(key, count)
       @counted_insert = nil
+      g_insert_count = @g_insert_count # gI: the count came before the `g`
+      @g_insert_count = nil
+      count = g_insert_count if g_insert_count
       return unless count && count > 1
 
       open_line = OPEN_LINE_COMMANDS.include?(key.method_symbol)
-      return unless open_line || INSERT_COMMANDS.include?(key.method_symbol)
+      return unless g_insert_count || open_line || @replace_mode || INSERT_COMMANDS.include?(key.method_symbol)
 
       # An opened line is repeated whole, including its indent.
       head, tail = split_line_at(@line_index, open_line ? 0 : @byte_pointer)
@@ -5001,6 +5004,7 @@ module Rvim
       state = @counted_insert
       @counted_insert = nil
       return unless state
+      return finish_counted_replace(state) if @replace_mode
 
       last_line = @buffer_of_lines.size - state[:lines_below] - 1
       return if last_line < state[:line]
@@ -5019,9 +5023,35 @@ module Rvim
       text = "\n#{text}" if state[:open_line]
       return if text.empty?
 
-      size = @buffer_of_lines.size
       @byte_pointer = stop
-      insert_multiline_text(text * (state[:count] - 1))
+      repeat_insert { insert_multiline_text(text * (state[:count] - 1)) }
+    end
+
+    # `3RX<Esc>` replaces three characters.
+    private def finish_counted_replace(state)
+      line = @buffer_of_lines[@line_index]
+      return if @line_index < state[:line] || line.empty?
+
+      # Esc has moved the cursor back onto the last typed character.
+      stop = @byte_pointer + mbchar_size_forward(line, @byte_pointer)
+      typed = @buffer_of_lines[state[:line]...@line_index].push(line.byteslice(0, stop)).join("\n")
+      return unless typed.start_with?(state[:head])
+
+      chars = typed.byteslice(state[:head].bytesize..).chars
+      # They differ when the cursor was moved, which drops the count.
+      return if chars.empty? || chars.count { |ch| ch != "\n" } != @replace_originals.size
+
+      @byte_pointer = stop
+      repeat_insert do
+        (state[:count] - 1).times do
+          chars.each { |ch| ch == "\n" ? insert_multiline_text(ch) : replace_overwrite_at_cursor(ch) }
+        end
+      end
+    end
+
+    private def repeat_insert
+      size = @buffer_of_lines.size
+      yield
       ed_prev_char(nil)
       @modified = true
       push_undo_redo(true)
@@ -5365,7 +5395,7 @@ module Rvim
 
     # Commands that take a count themselves, so `3.` can run them once with
     # that count. Others (visual changes) are replayed 3 times.
-    COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < > i a I A o O].freeze
+    COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < > i a I A o O R gI gJ].freeze
 
     # A count given to `.` replaces the recorded one: turn `"a3x` into `"a2x`.
     # Returns false, leaving keys alone, when the change takes no count.
@@ -5373,7 +5403,11 @@ module Rvim
       start = charify(keys.first.char) == '"' ? 2 : 0
       command = start
       command += 1 while keys[command] && charify(keys[command].char).match?(/\A\d\z/)
-      return false unless keys[command] && COUNTED_CHANGES.include?(charify(keys[command].char))
+      return false unless keys[command]
+
+      name = charify(keys[command].char)
+      name += charify(keys[command + 1].char) if name == 'g' && keys[command + 1]
+      return false unless COUNTED_CHANGES.include?(name)
 
       keys[start...command] = count.to_s.chars.map { |digit| synthesize_key(digit) }
       true
@@ -6536,6 +6570,7 @@ module Rvim
         when 'J', 'J'.ord then join_lines_at_cursor(saved_arg, spaces: false)
         when 'I', 'I'.ord
           @byte_pointer = 0
+          @g_insert_count = saved_arg
           @config.editing_mode = :vi_insert
         when '?', '?'.ord
           start_case_op(:rot13, saved_arg)

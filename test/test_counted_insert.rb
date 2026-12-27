@@ -81,4 +81,23 @@ class TestCountedInsert < Test::Unit::TestCase
     assert_insert 'xy', "ihi\e3.", 'hhihihiixy', [0, 6]
     assert_insert 'xy', "3ihi\e2..", 'hihihhihhihiiixy', [0, 11]
   end
+
+  def test_gI
+    assert_insert '  xy', "l3gIa\e", 'aaa  xy', [0, 2]
+    assert_insert '  xy', "2gIa\eu", '  xy'
+    assert_insert '  xy', "l2gIa\e.", 'aaaa  xy', [0, 1]
+    assert_insert '  xy', "gIa\e3.", 'aaaa  xy', [0, 2]
+  end
+
+  def test_replace_mode
+    assert_insert 'abcdef', "3RX\e", 'XXXdef', [0, 2]
+    assert_insert 'abcdef', "2Rxy\e", 'xyxyef', [0, 3]
+    assert_insert 'abc', "3Rxy\e", 'xyxyxy', [0, 5]
+    assert_insert 'abcdef', "2Rxyz\x7F\e", 'xyxyef', [0, 3]
+    assert_insert 'あいう', "2Rx\e", 'xxう', [0, 1]
+    assert_insert 'ab|cd', "2Rx\ry\e", 'x|yx|y|cd', [2, 0]
+    assert_insert 'abc', "3R\e", 'abc', [0, 0]
+    assert_insert 'abcdef', "3RX\eu", 'abcdef'
+    assert_insert 'abcdef', "2RX\el3.", 'XXXXXf', [0, 4]
+  end
 end
