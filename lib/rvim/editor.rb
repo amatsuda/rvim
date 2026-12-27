@@ -4611,20 +4611,7 @@ module Rvim
         # Part of the change for `.` and of a macro, like the keys after it.
         record_change_key(key, false) unless @replaying
         record_macro_key(key) unless @replaying
-        # '!!' = current line; otherwise capture motion and prefill ex prompt.
-        ch = key.char
-        if ch == '!'
-          @rvim_pending_filter_op = false
-          start_filter_prompt(@line_index, @line_index)
-          return
-        end
-
-        pre = [@line_index, @byte_pointer]
-        @rvim_pending_filter_op = false
-        super
-        post = [@line_index, @byte_pointer]
-        start_line, end_line = [pre[0], post[0]].minmax
-        start_filter_prompt(start_line, end_line)
+        continue_filter_op(key) { super }
         return
       end
 
@@ -5512,9 +5499,9 @@ module Rvim
 
     # Commands that take a count themselves, so `3.` can run them once with
     # that count. Others are replayed 3 times.
-    COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < > i a I A o O R gI gJ v V].push("\x16").freeze
+    COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < > ! i a I A o O R gI gJ v V].push("\x16").freeze
 
-    OPERATOR_KEYS = %w[d c < >].freeze
+    OPERATOR_KEYS = %w[d c < > !].freeze
 
     # A count given to `.` replaces the recorded one: turn `"a3x` into `"a2x`.
     # Returns false, leaving keys alone, when the change takes no count.
@@ -6881,7 +6868,66 @@ module Rvim
     end
 
     private def rvim_filter_operator(key, arg: 1)
-      @rvim_pending_filter_op = true
+      @rvim_pending_filter_op = { count: arg, from: nil, motion: nil, text_object: nil }
+    end
+
+    # A key after `!`: a count, `!` for the line itself, a text object or a
+    # motion, which may take several keys. Yields to have Reline handle it.
+    # Then prompt for the command to filter the lines through.
+    private def continue_filter_op(key)
+      op = @rvim_pending_filter_op
+      ch = charify(key.char)
+
+      if @prompt_mode # the pattern of a search
+        process_prompt_key(key)
+      elsif @waiting_proc
+        yield
+      elsif op[:text_object]
+        range = Rvim::TextObject.find(ch, self, inclusive: op[:text_object] == :around)
+        @rvim_pending_filter_op = false
+        start_filter_prompt(range.start_line, range.end_line) if range
+        return
+      elsif ch == "\e"
+        @rvim_pending_filter_op = false
+        @vi_arg = nil
+        return
+      elsif ch.match?(/\A[1-9]\z/) || (ch == '0' && @vi_arg)
+        yield
+        return
+      elsif ch == 'i' || ch == 'a'
+        @vi_arg = nil
+        op[:text_object] = ch == 'a' ? :around : :inner
+        return
+      elsif ch == '!'
+        count = op[:count] * [@vi_arg.to_i, 1].max
+        @vi_arg = nil
+        @rvim_pending_filter_op = false
+        start_filter_prompt(@line_index, [@line_index + count - 1, @buffer_of_lines.size - 1].min)
+        return
+      else
+        op[:from] = [@line_index, @byte_pointer]
+        op[:motion] = key
+        @vi_arg = op[:count] * [@vi_arg.to_i, 1].max if @vi_arg || op[:count] > 1
+        yield
+      end
+      return if @prompt_mode || @waiting_proc # the motion isn't complete yet
+
+      @rvim_pending_filter_op = false
+      finish_filter_motion(op)
+    end
+
+    private def finish_filter_motion(op)
+      to = [@line_index, @byte_pointer]
+      motion = charify(op[:motion].char)
+      return if to == op[:from] && !%w[0 ^ $ _].include?(motion) # it failed
+
+      first, last = [op[:from], to].minmax
+      last_line = last[0]
+      # An exclusive motion to the beginning of a line leaves out that line.
+      linewise = LINEWISE_MOTION_CHARS.include?(motion) || ["g", "'"].include?(motion)
+      exclusive = !linewise && !inclusive_motion_key?(op[:motion])
+      last_line -= 1 if exclusive && last[1].zero? && last_line > first[0]
+      start_filter_prompt(first[0], last_line)
     end
 
     private def rvim_equal_operator(key, arg: 1)
