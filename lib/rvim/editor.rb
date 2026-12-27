@@ -5621,6 +5621,13 @@ module Rvim
       when 'p', 'P'
         paste_over_selection(keep_register: ch == 'P')
         return true
+      when 'r'
+        @vi_arg = nil # visual `r` takes no count
+        @waiting_proc = lambda do |k, _sym|
+          @waiting_proc = nil
+          replace_selection(charify(k)) unless charify(k) == "\e"
+        end
+        return true
       when 'c', 's'
         sel = selection
         if sel
@@ -7879,6 +7886,24 @@ module Rvim
 
     # `p` / `P` in visual mode: replace the selection with the register.
     # `p` leaves the replaced text in the unnamed register, `P` drops it.
+    # Visual `r`: replace every selected character with `char`.
+    private def replace_selection(char)
+      sel = selection
+      return unless sel
+
+      @last_visual_size = selection_size
+      exit_visual
+      # `gv` reselects the same characters, whose byte positions may change.
+      ends = %i[anchor last_end].to_h do |name|
+        line, col = @last_visual[name]
+        [name, [line, @buffer_of_lines[line].byteslice(0, col).scrub('').length]]
+      end
+      Rvim::Operations.replace(self, sel, char)
+      ends.each do |name, (line, chars)|
+        @last_visual[name] = [line, @buffer_of_lines[line].to_s[0, chars].bytesize]
+      end
+    end
+
     private def paste_over_selection(keep_register:)
       sel = selection
       entry = read_register(@pending_register)

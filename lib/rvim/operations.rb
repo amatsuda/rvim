@@ -223,6 +223,31 @@ module Rvim
       editor.move_cursor_to(sel.start_line, sel.start_col)
     end
 
+    # Replace each selected character. Enter breaks the lines of a block,
+    # and is otherwise put in literally, like vim.
+    def replace(editor, sel, char)
+      buffer = editor.buffer_of_lines
+      break_lines = sel.blockwise? && ["\r", "\n"].include?(char)
+      segments = []
+      sel.each_segment(buffer) { |li, s, e| segments << [li, s, e] if e > s }
+
+      # From the bottom, so that breaking a line doesn't move the others.
+      segments.reverse_each do |li, s, e|
+        line = buffer[li]
+        # A block's columns may fall inside a multibyte character.
+        s -= 1 until line.byteslice(s, line.bytesize - s).valid_encoding?
+        e += 1 until line.byteslice(0, e).valid_encoding?
+        head = line.byteslice(0, s)
+        tail = line.byteslice(e, line.bytesize - e)
+        if break_lines
+          buffer[li, 1] = [+head, +tail]
+        else
+          buffer[li] = String.new(head + char * line.byteslice(s, e - s).length + tail, encoding: line.encoding)
+        end
+      end
+      editor.move_cursor_to(sel.start_line, break_lines ? 0 : sel.start_col)
+    end
+
     def shift_right(editor, sel, count: 1)
       shift_range(editor, sel.start_line, sel.end_line, count)
     end
