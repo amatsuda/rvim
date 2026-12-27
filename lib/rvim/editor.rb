@@ -7785,7 +7785,7 @@ module Rvim
       line = sel.start_line
       col = [sel.start_col, (@buffer_of_lines[line] || '').bytesize].min
       rows = repeated_register_text(entry, count)
-      rows = rows.empty? ? [''] : ensure_utf8(rows).split("\n", -1) unless entry.kind == :block
+      rows = register_rows(rows) unless entry.kind == :block
 
       if sel.linewise?
         insert_rows(line, rows)
@@ -7819,6 +7819,7 @@ module Rvim
         insert_rows(line, rows)
         move_cursor_to(line, col + last_char)
       end
+      move_to_first_nonblank if entry.kind == :line || sel.linewise?
       @modified = true
     end
 
@@ -7835,26 +7836,35 @@ module Rvim
     private def paste_lines_after(content)
       return unless content
 
-      ensure_utf8(content.to_s).split("\n", -1).each_with_index do |line, i|
-        @buffer_of_lines.insert(@line_index + 1 + i, String.new(line, encoding: encoding))
-      end
-      @line_index += 1
-      @byte_pointer = 0
+      insert_rows(@line_index + 1, register_rows(content))
+      move_to_first_nonblank
     end
 
     private def paste_lines_before(content)
       return unless content
 
-      ensure_utf8(content.to_s).split("\n", -1).each_with_index do |line, i|
-        @buffer_of_lines.insert(@line_index + i, String.new(line, encoding: encoding))
-      end
-      @byte_pointer = 0
+      insert_rows(@line_index, register_rows(content))
+      move_to_first_nonblank
+    end
+
+    # The lines in a register's text. Empty text is one empty line.
+    private def register_rows(text)
+      text = ensure_utf8(text.to_s)
+      text.empty? ? [''] : text.split("\n", -1)
+    end
+
+    # On a line of blanks only, that is the last one.
+    private def move_to_first_nonblank
+      line = @buffer_of_lines[@line_index] || ''
+      @byte_pointer = [first_non_whitespace_col(line), [line.bytesize - 1, 0].max].min
     end
 
     private def paste_char_after(content)
       return unless content
 
-      lines = ensure_utf8(content.to_s).split("\n", -1)
+      lines = register_rows(content)
+      return if lines == ['']
+
       current = @buffer_of_lines[@line_index] || (+'')
       # `p` pastes after the cursor — for multibyte cursors that means past
       # the whole codepoint, not just the next byte.

@@ -51,4 +51,18 @@ class TestPasteCount < Test::Unit::TestCase
   def test_undo
     assert_paste ['xy'], 'A', :char, '2pu', ['xy']
   end
+
+  def test_cursor_lands_on_the_first_nonblank_of_pasted_lines
+    assert_paste ['x'], '  a', :line, 'p', ['x', '  a'], [1, 2]
+    assert_paste ['x'], '  a', :line, 'P', ['  a', 'x'], [0, 2]
+    assert_paste ['x'], '  ', :line, 'p', ['x', '  '], [1, 1]
+    assert_paste %w[x y], '  a', :line, 'Vp', ['  a', 'y'], [0, 2]
+    assert_paste ['xyz'], '  a', :line, 'lvp', ['x', '  a', 'z'], [1, 2]
+  end
+
+  def test_empty_line
+    assert_paste %w[x y], '', :line, 'p', ['x', '', 'y'], [1, 0]
+    assert_paste %w[x y], '', :line, '2P', ['', '', 'x', 'y'], [0, 0]
+    assert_paste ['x'], '', :char, 'p', ['x'], [0, 0]
+  end
 end
