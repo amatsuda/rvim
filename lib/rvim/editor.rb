@@ -357,6 +357,10 @@ module Rvim
       @config.add_default_key_binding_by_keymap(:vi_command, [0x1E], :rvim_alternate_file) # Ctrl-^
       @config.add_default_key_binding_by_keymap(:vi_command, [?s.ord], :rvim_substitute_char)
       @config.add_default_key_binding_by_keymap(:vi_command, [?S.ord], :rvim_substitute_line)
+      @config.add_default_key_binding_by_keymap(:vi_command, [?x.ord], :rvim_delete_char)
+      @config.add_default_key_binding_by_keymap(:vi_command, [?X.ord], :rvim_delete_prev_char)
+      @config.add_default_key_binding_by_keymap(:vi_command, [?D.ord], :rvim_delete_to_eol)
+      @config.add_default_key_binding_by_keymap(:vi_command, [?C.ord], :rvim_change_to_eol)
     end
 
     def open(path)
@@ -1181,6 +1185,64 @@ module Rvim
       @replace_mode = true
       @replace_originals = []
       @config.editing_mode = :vi_insert
+    end
+
+    # Reline's own x / D / C keep the deleted text to themselves, out of
+    # reach of our registers, and it has no X.
+    private def rvim_delete_char(key, arg: 1)
+      line = @buffer_of_lines[@line_index] || +''
+      stop = @byte_pointer
+      arg.times do
+        break if stop >= line.bytesize
+
+        stop += mbchar_size_forward(line, stop)
+      end
+      cut_within_line(@byte_pointer, stop)
+    end
+
+    private def rvim_delete_prev_char(key, arg: 1)
+      return if @visual_mode
+
+      line = @buffer_of_lines[@line_index] || +''
+      start = @byte_pointer
+      arg.times do
+        break unless start.positive?
+
+        start -= [Reline::Unicode.get_prev_mbchar_size(line, start), 1].max
+      end
+      cut_within_line(start, @byte_pointer)
+    end
+
+    # With a count, also deletes the count - 1 lines below.
+    private def rvim_delete_to_eol(key, arg: 1)
+      last_line = [@line_index + arg - 1, @buffer_of_lines.size - 1].min
+      if last_line > @line_index
+        last = @buffer_of_lines[last_line]
+        last_col = last.bytesize - Reline::Unicode.get_prev_mbchar_size(last, last.bytesize)
+        Rvim::Operations.delete(self, Rvim::Selection.from(:char, [@line_index, @byte_pointer], [last_line, last_col], @buffer_of_lines))
+      else
+        cut_within_line(@byte_pointer, (@buffer_of_lines[@line_index] || '').bytesize)
+      end
+    end
+
+    private def rvim_change_to_eol(key, arg: 1)
+      rvim_delete_to_eol(key, arg: arg)
+      @config.editing_mode = :vi_insert
+    end
+
+    # Delete bytes start...stop of the current line into the register,
+    # leaving the cursor at start.
+    private def cut_within_line(start, stop)
+      return if start >= stop
+
+      line = @buffer_of_lines[@line_index]
+      write_register(line.byteslice(start, stop - start), :char, register: @pending_register)
+      consume_pending_register
+      @buffer_of_lines[@line_index] = String.new(
+        line.byteslice(0, start) + line.byteslice(stop, line.bytesize - stop),
+        encoding: encoding,
+      )
+      @byte_pointer = start
     end
 
     # `s` — substitute character: delete N chars under the cursor and enter
