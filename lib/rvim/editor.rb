@@ -4345,6 +4345,7 @@ module Rvim
       @rvim_pending_op_count = 1
       @rvim_text_object_pending = nil
       @waiting_proc = nil
+      @counted_insert = nil
       exit_visual if @visual_mode
       if @prompt_mode
         @prompt_mode = nil
@@ -4568,6 +4569,7 @@ module Rvim
       pre_idle = idle_for_recording? && !prefixed
       pre_buffer = Rvim::BufferSnapshot.new(@buffer_of_lines)
       pre_mode = editing_mode_label
+      pre_count = @vi_arg
       # `.` itself isn't a change — it just replays the last one. If
       # we recorded it, the next `.` would replay [`.`] which would
       # recurse into rvim_dot indefinitely.
@@ -4609,6 +4611,7 @@ module Rvim
       sync_current_buffer_lines
       reconcile_prompt_prefix
       capture_special_marks(pre_buffer, pre_mode)
+      start_counted_insert(key, pre_count) if pre_mode == :vi_command && editing_mode_label == :vi_insert
       # Same skip as above: a bare `.` keystroke shouldn't update
       # last_change_keys — that would clobber the actual last change
       # we're trying to replay.
@@ -4914,6 +4917,7 @@ module Rvim
         @replace_mode = false
         @replace_originals = nil
         finalize_block_insert
+        finish_counted_insert
         collapse_insert_undo_history
         @autocommands&.fire(:insertleave, @filepath.to_s, self)
       elsif pre_mode == :vi_command && cur_mode == :vi_insert
@@ -4924,6 +4928,61 @@ module Rvim
         @insert_undo_start_index = @undo_redo_index
         @autocommands&.fire(:insertenter, @filepath.to_s, self)
       end
+    end
+
+    INSERT_COMMANDS = %i[vi_insert vi_add vi_insert_at_bol vi_add_at_eol].freeze
+    OPEN_LINE_COMMANDS = %i[rvim_open_below rvim_open_above].freeze
+
+    # `3ihi<Esc>` inserts "hi" three times. Remember what surrounds the
+    # cursor as the insert starts, so that the inserted text can be told
+    # apart, and repeated, when it ends.
+    private def start_counted_insert(key, count)
+      @counted_insert = nil
+      return unless count && count > 1
+
+      open_line = OPEN_LINE_COMMANDS.include?(key.method_symbol)
+      return unless open_line || INSERT_COMMANDS.include?(key.method_symbol)
+
+      head, tail = split_line_at(@line_index, @byte_pointer)
+      @counted_insert = {
+        count: count,
+        open_line: open_line,
+        line: @line_index,
+        head: head,
+        tail: tail,
+        lines_below: @buffer_of_lines.size - @line_index - 1,
+      }
+    end
+
+    private def finish_counted_insert
+      state = @counted_insert
+      @counted_insert = nil
+      return unless state
+
+      last_line = @buffer_of_lines.size - state[:lines_below] - 1
+      return if last_line < state[:line]
+
+      text = @buffer_of_lines[state[:line]..last_line].join("\n")
+      return unless text.bytesize >= state[:head].bytesize + state[:tail].bytesize
+      return unless text.start_with?(state[:head]) && text.end_with?(state[:tail])
+
+      text = text.byteslice(state[:head].bytesize, text.bytesize - state[:head].bytesize - state[:tail].bytesize)
+      stop = @buffer_of_lines[last_line].bytesize - state[:tail].bytesize
+      # Esc has moved the cursor back by one. Anywhere else, the cursor was
+      # moved during the insert, which drops the count.
+      col = stop.positive? ? stop - Reline::Unicode.get_prev_mbchar_size(@buffer_of_lines[last_line], stop) : 0
+      return unless [@line_index, @byte_pointer] == [last_line, col]
+
+      text = "\n#{text}" if state[:open_line]
+      return if text.empty?
+
+      size = @buffer_of_lines.size
+      @byte_pointer = stop
+      insert_multiline_text(text * (state[:count] - 1))
+      ed_prev_char(nil)
+      @modified = true
+      push_undo_redo(true)
+      @current_buffer&.fire_lines_event(0, size, @buffer_of_lines.size)
     end
 
     # Reline pushes an undo entry on every key that mutates the
@@ -5245,8 +5304,8 @@ module Rvim
     end
 
     # Commands that take a count themselves, so `3.` can run them once with
-    # that count. Others (inserts, visual changes) are replayed 3 times.
-    COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < >].freeze
+    # that count. Others (visual changes) are replayed 3 times.
+    COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < > i a I A o O].freeze
 
     # A count given to `.` replaces the recorded one: turn `"a3x` into `"a2x`.
     # Returns false, leaving keys alone, when the change takes no count.
