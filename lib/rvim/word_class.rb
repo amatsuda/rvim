@@ -22,6 +22,10 @@ module Rvim
     LATIN_WORD = /\A[[:alnum:]_\u00C0-\u00FF]/
     PUNCT = /\A(?:[[:punct:]]|[\u200C-\u2E7F\u3001-\u3020\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65])/
 
+    # The characters of :word, for use between brackets.
+    LETTERS = "[:word:]\\u00C0-\\u00FF&&[^\\u3001-\\u3020#{SCRIPTS.values.join}]"
+    WORD = /(?:[#{LETTERS}]+|#{SCRIPTS.values.map { |chars| "[#{chars}]+" }.join('|')})/
+
     module_function
 
     # With big: true (W, B, E) only blanks separate words.
@@ -39,7 +43,7 @@ module Rvim
     # Matches the word, but not as a part of a longer one.
     def pattern_for(word)
       chars = SCRIPTS[of(word[0])]
-      set = chars ? "[#{chars}]" : "[[:word:]\\u00C0-\\u00FF&&[^\\u3001-\\u3020#{SCRIPTS.values.join}]]"
+      set = "[#{chars || LETTERS}]"
       "(?<!#{set})#{Regexp.escape(word)}(?!#{set})"
     end
   end

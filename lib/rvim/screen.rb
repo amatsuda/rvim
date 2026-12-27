@@ -888,15 +888,14 @@ module Rvim
           ch = line.byteslice(offset, total - offset).each_char.first || ''
           bytes = ch.bytesize
           seg = ch
-        elsif linebreak && offset + bytes < total && !line.byteslice(offset + bytes, 1).match?(/\s/)
+        elsif linebreak && offset + bytes < total && !line.byteslice(offset + bytes, 1).b.match?(/\s/)
           # We're about to split mid-word. Try to back up to the last whitespace
           # within the segment so the break aligns to a word boundary.
           last_ws = seg.rindex(/\s/)
           if last_ws && last_ws.positive?
             # Slice up to and including the whitespace
-            new_bytes = seg.byteslice(0, last_ws + 1).bytesize
-            seg = seg.byteslice(0, last_ws + 1)
-            bytes = new_bytes
+            seg = seg[0..last_ws]
+            bytes = seg.bytesize
           end
         end
         segments << [offset, seg]

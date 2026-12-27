@@ -2,13 +2,13 @@
 
 module Rvim
   module Completion
-    # Collect unique \w+ tokens from all buffer lines, drop the bare base,
+    # Collect the unique words of all buffer lines, drop the bare base,
     # filter to those starting with base, sort alphabetically. base = '' returns
     # every distinct word.
     def self.candidates(buffer_lines, base, infercase: false)
       seen = {}
       buffer_lines.each do |line|
-        line.to_s.scan(/\w+/) { |w| seen[w] = true }
+        line.to_s.scan(Rvim::WordClass::WORD) { |w| seen[w] = true }
       end
       base = base.to_s
       seen.delete(base)
@@ -48,23 +48,13 @@ module Rvim
       adjusted
     end
 
-    # Walk left from byte_pointer over word characters; return the byte slice.
+    # The word, or the part of it, before byte_pointer.
     def self.base_at(line, byte_pointer)
-      return '' if line.nil? || line.empty?
-
-      i = byte_pointer
-      while i > 0 && line.byteslice(i - 1, 1) =~ /\w/
-        i -= 1
-      end
-      line.byteslice(i, byte_pointer - i) || ''
+      line.to_s.byteslice(0, byte_pointer).to_s[/#{Rvim::WordClass::WORD}\z/].to_s
     end
 
     def self.base_start(line, byte_pointer)
-      return byte_pointer if line.nil? || line.empty?
-
-      i = byte_pointer
-      i -= 1 while i > 0 && line.byteslice(i - 1, 1) =~ /\w/
-      i
+      byte_pointer - base_at(line, byte_pointer).bytesize
     end
 
     # Filename completion: base is the run of non-whitespace characters to the
@@ -73,7 +63,7 @@ module Rvim
       return '' if line.nil? || line.empty?
 
       i = byte_pointer
-      while i > 0 && line.byteslice(i - 1, 1) !~ /\s/
+      while i > 0 && line.byteslice(i - 1, 1).b !~ /\s/
         i -= 1
       end
       line.byteslice(i, byte_pointer - i) || ''
@@ -83,7 +73,7 @@ module Rvim
       return byte_pointer if line.nil? || line.empty?
 
       i = byte_pointer
-      i -= 1 while i > 0 && line.byteslice(i - 1, 1) !~ /\s/
+      i -= 1 while i > 0 && line.byteslice(i - 1, 1).b !~ /\s/
       i
     end
 

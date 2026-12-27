@@ -41,20 +41,15 @@ module Rvim
     def detect(line, byte_pointer, mode)
       return nil if byte_pointer <= 0
 
-      # The terminator was just inserted at byte_pointer-1; the word ends at
-      # byte_pointer-1 (exclusive of the terminator). Walk back to find word
-      # boundary.
-      word_end = byte_pointer - 1
+      # The terminator was just inserted before the byte pointer; the word ends
+      # in front of it.
+      word_end = byte_pointer - line.byteslice(0, byte_pointer)[-1].bytesize
       return nil if word_end <= 0
 
-      i = word_end - 1
-      while i >= 0 && line.byteslice(i, 1) =~ /[A-Za-z0-9_]/
-        i -= 1
-      end
-      word_start = i + 1
-      return nil if word_start >= word_end
+      lhs = Completion.base_at(line, word_end)
+      return nil if lhs.empty?
 
-      lhs = line.byteslice(word_start, word_end - word_start)
+      word_start = word_end - lhs.bytesize
       entry = lookup(mode, lhs)
       return nil unless entry
 

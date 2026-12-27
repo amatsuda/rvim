@@ -3987,7 +3987,7 @@ module Rvim
       re = /0x[0-9a-fA-F]+/
       pos = [byte_pointer, 0].max
       while (m = re.match(line, pos))
-        return nil if m.begin(0) > byte_pointer && byte_pointer > 0 && pos == byte_pointer && line.byteslice(byte_pointer, 1) =~ /\s/
+        return nil if m.begin(0) > byte_pointer && byte_pointer > 0 && pos == byte_pointer && line.byteslice(byte_pointer, 1).b =~ /\s/
 
         if m.begin(0) <= byte_pointer && m.end(0) > byte_pointer
           return { start: m.begin(0), end: m.end(0), value: m[0].to_i(16) }
@@ -5246,7 +5246,7 @@ module Rvim
     private def word_terminator?(ch_str)
       return false if ch_str.empty?
 
-      ch_str !~ /[A-Za-z0-9_]/
+      %i[space punct].include?(word_class(ch_str, false))
     end
 
     def expand_abbreviation_in_buffer(buf, mode)

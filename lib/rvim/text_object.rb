@@ -76,7 +76,7 @@ module Rvim
         el, ec = end_punct
         line = buffer[el] || ''
         j = ec + 1
-        while j < line.bytesize && line.byteslice(j, 1) =~ /\s/
+        while j < line.bytesize && line.byteslice(j, 1).b =~ /\s/
           j += 1
         end
         end_pos = j > ec + 1 ? [el, j - 1] : [el, ec]
@@ -96,7 +96,7 @@ module Rvim
         line = buffer[li] || ''
         bp = line.bytesize - 1 if bp >= line.bytesize
         while bp >= 0
-          c = line.byteslice(bp, 1)
+          c = line.byteslice(bp, 1).b
           if c =~ /[.!?]/
             return Rvim::TextMotion.advance_to_first_nonblank(buffer, li, bp + 1)
           end
@@ -118,7 +118,7 @@ module Rvim
         line = buffer[li] || ''
         i = bp
         while i < line.bytesize
-          return [li, i] if line.byteslice(i, 1) =~ /[.!?]/
+          return [li, i] if line.byteslice(i, 1).b =~ /[.!?]/
 
           i += 1
         end

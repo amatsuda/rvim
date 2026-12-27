@@ -16,10 +16,10 @@ module Rvim
         # Find next sentence-end punctuation strictly after bp.
         i = bp
         while i < line.bytesize
-          c = line.byteslice(i, 1)
+          c = line.byteslice(i, 1).b
           if c =~ SENTENCE_END
             j = i + 1
-            j += 1 while j < line.bytesize && line.byteslice(j, 1) =~ /\s/
+            j += 1 while j < line.bytesize && line.byteslice(j, 1).b =~ /\s/
             if j < line.bytesize
               return [li, j]
             else
@@ -28,7 +28,7 @@ module Rvim
               while ni < buffer.size
                 nl = buffer[ni] || ''
                 k = 0
-                k += 1 while k < nl.bytesize && nl.byteslice(k, 1) =~ /\s/
+                k += 1 while k < nl.bytesize && nl.byteslice(k, 1).b =~ /\s/
                 return [ni, k] if k < nl.bytesize
 
                 ni += 1
@@ -57,7 +57,7 @@ module Rvim
         line = buffer[li] || ''
         bp = line.bytesize - 1 if bp >= line.bytesize
         while bp >= 0
-          c = line.byteslice(bp, 1)
+          c = line.byteslice(bp, 1).b
           if c =~ SENTENCE_END
             # Sentence start = first non-blank after this punctuation.
             return advance_to_first_nonblank(buffer, li, bp + 1)
@@ -77,7 +77,7 @@ module Rvim
       bp = byte_pointer
       while li < buffer.size
         line = buffer[li] || ''
-        while bp < line.bytesize && line.byteslice(bp, 1) =~ /\s/
+        while bp < line.bytesize && line.byteslice(bp, 1).b =~ /\s/
           bp += 1
         end
         return [li, bp] if bp < line.bytesize
