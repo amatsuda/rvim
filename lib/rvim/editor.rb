@@ -5784,7 +5784,7 @@ module Rvim
       return if name == '_' # black hole
 
       if name == '+'
-        Rvim::SystemClipboard.write(clipboard_text_for(text, kind))
+        write_system_clipboard(text, kind)
       end
       if name == '%'
         @status_message = 'E354: Invalid register name: %'
@@ -5794,8 +5794,24 @@ module Rvim
       # When 'clipboard' includes 'unnamedplus', mirror unnamed yanks to the
       # system clipboard register too.
       if register.nil? && @settings.get(:clipboard).to_s.split(',').include?('unnamedplus')
-        Rvim::SystemClipboard.write(clipboard_text_for(text, kind))
+        write_system_clipboard(text, kind)
       end
+    end
+
+    # The system clipboard holds plain text only. Remember what we put
+    # there, to know whether it was a block, lines or characters.
+    private def write_system_clipboard(text, kind)
+      plain = clipboard_text_for(text, kind)
+      @clipboard_entry = { plain: plain, entry: Rvim::RegisterEntry.new(text, kind) }
+      Rvim::SystemClipboard.write(plain)
+    end
+
+    private def read_system_clipboard
+      text = Rvim::SystemClipboard.read.to_s
+      return @clipboard_entry[:entry].dup if @clipboard_entry && @clipboard_entry[:plain] == text
+
+      # Copied by another program.
+      Rvim::RegisterEntry.new(text.chomp, text.end_with?("\n") ? :line : :char)
     end
 
     # Linewise yanks (yy / Y / dd / cc / etc.) carry the line break
@@ -5815,9 +5831,7 @@ module Rvim
         # Vim's `clipboard=unnamedplus` aliases the unnamed register (`"`)
         # to the system clipboard for both write AND read, so `p` pastes
         # whatever was last copied externally.
-        text = Rvim::SystemClipboard.read.to_s
-        kind = text.end_with?("\n") ? :line : :char
-        return Rvim::RegisterEntry.new(text.chomp, kind)
+        return read_system_clipboard
       end
       if n == '%'
         return Rvim::RegisterEntry.new(@filepath.to_s, :char)
