@@ -22,11 +22,11 @@ module Rvim
     # covered characters.
     BlockRow = Struct.new(:first, :last, :left_out, :right_out, :inner, :columns, :text, keyword_init: true)
 
-    # A tab always takes 'tabstop' columns, as Screen draws it.
+    # A tab reaches to the next multiple of 'tabstop'.
     def self.cells(line, tabstop)
       byte = vcol = 0
       line.to_s.grapheme_clusters.map do |text|
-        width = text == "\t" ? tabstop : Reline::Unicode.calculate_width(text)
+        width = text == "\t" ? tabstop - vcol % tabstop : Reline::Unicode.calculate_width(text)
         cell = Cell.new(byte, text, vcol, width)
         byte += text.bytesize
         vcol += width

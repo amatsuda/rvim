@@ -192,6 +192,33 @@ module Rvim
       split_line_segments(line, max_width)
     end
 
+    # The lines as they are drawn, for motions between display rows.
+    RenderedLines = Struct.new(:lines, :screen) do
+      def [](index)
+        lines[index] && screen.rendered_text(lines[index])
+      end
+
+      def size = lines.size
+    end
+
+    def rendered_lines(lines)
+      RenderedLines.new(lines, self)
+    end
+
+    def rendered_text(line)
+      render_whitespace(line)
+    end
+
+    # The byte in rendered_text(line) for a byte in `line`, and the screen
+    # column for a byte in rendered_text(line).
+    def rendered_offset(line, byte)
+      rendered_byte_offset(line, byte)
+    end
+
+    def rendered_column(line, rendered_byte)
+      Reline::Unicode.calculate_width(rendered_text(line).byteslice(0, rendered_byte))
+    end
+
     # Editor#list_rows reads this when computing how many rows the listing
     # overlay reserves at the bottom of the screen, so it must be public.
     def list_overlay_rows
@@ -1202,10 +1229,17 @@ module Rvim
     SPELL_ERR_ON = "\e[31m"
     SPELL_ERR_OFF = "\e[39m"
 
+    # `line` has to be a whole line or its beginning: a tab reaches to the
+    # next tab stop, so its width depends on what comes before it.
     def expand_tabs(line, lcs)
-      ts = @editor.settings.get(:tabstop) || 8
-      ts = 8 if ts <= 0
-      line.to_s.gsub("\t", lcs ? render_tab_marker(lcs['tab'] || '> ', ts) : (' ' * ts))
+      line = line.to_s
+      return line unless line.include?("\t")
+
+      Rvim::Selection.cells(line, @editor.tab_columns).map do |cell|
+        next cell.text unless cell.text == "\t"
+
+        lcs ? render_tab_marker(lcs['tab'] || '> ', cell.width) : ' ' * cell.width
+      end.join
     end
 
     # Parsed 'listchars' when 'list' is on, else nil.
@@ -1782,7 +1816,7 @@ module Rvim
 
     # Number of terminal cells the part of `line` before `byte_pointer`
     # would occupy when rendered. Each ASCII char = 1 cell, each
-    # East-Asian wide char = 2 cells, each tab = 'tabstop' cells, etc.
+    # East-Asian wide char = 2 cells, each tab up to the next tab stop, etc.
     # Takes the raw buffer line, not the output of render_line: byte_pointer
     # is an offset into the former.
     def display_column(line, byte_pointer)

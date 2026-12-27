@@ -90,7 +90,6 @@ class TestBlockColumns < Test::Unit::TestCase
     assert_edit 'abcdef|a|abcdef', "l\x16lljjd", 'aef|a|aef', [0, 1]
   end
 
-  # rvim draws every tab 'tabstop' columns wide.
   def test_tabs
     lines = ["\tx", 'abcdefg']
     sel = Rvim::Selection.from(:block, [0, 0], [1, 1], lines, tabstop: 4)
@@ -98,6 +97,10 @@ class TestBlockColumns < Test::Unit::TestCase
 
     lines = ['abcdefg', "a\tx"]
     sel = Rvim::Selection.from(:block, [0, 2], [1, 2], lines, tabstop: 4)
-    assert_equal ['cdef', '   x'], lines.map { |line| sel.block_row(line).text }
+    assert_equal ['cde', '  x'], lines.map { |line| sel.block_row(line).text }
+
+    assert_edit "a\tbcd|abcdefghijk", "ll\x16ljd", "a\td|abcdefghk", [0, 2]
+    assert_edit "abcdefghij|a\tbcd|abcdefghij", "ll\x16ljjd", 'abefghij|a     bcd|abefghij', [0, 2]
+    assert_edit "abcdefgh|a\tbcd|abcdefgh", "ll\x16jjIX\e", 'abXcdefgh|a X      bcd|abXcdefgh', [0, 2]
   end
 end

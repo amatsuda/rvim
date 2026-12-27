@@ -5525,7 +5525,7 @@ module Rvim
       )
     end
 
-    private def tab_columns
+    def tab_columns
       ts = @settings.get(:tabstop).to_i
       ts.positive? ? ts : 8
     end
@@ -6447,6 +6447,20 @@ module Rvim
       @prompt_buffer
     end
 
+    # The screen column of the cursor. Reline counts every tab as 2 columns.
+    def current_byte_pointer_cursor
+      Rvim::Selection.width(current_line.byteslice(0, @byte_pointer), tab_columns)
+    end
+
+    # Put the cursor on the character at a screen column or, when the line
+    # is shorter, at its end.
+    private def calculate_nearest_cursor(column)
+      cells = Rvim::Selection.cells(current_line, tab_columns)
+      cell = cells.reverse.find { |c| c.vcol <= column }
+      past_end = !@config.editing_mode_is?(:vi_command) && cell && column > cell.end_vcol
+      @byte_pointer = past_end ? cell.end_byte : cell&.byte.to_i
+    end
+
     private def ed_prev_history(key, arg: 1)
       arg.times do
         break if @line_index <= 0
@@ -7062,15 +7076,16 @@ module Rvim
 
       width = @screen.content_width_for(@current_window)
       target = Rvim::DisplayMotion.next_position(
-        @buffer_of_lines,
+        @screen.rendered_lines(@buffer_of_lines),
         @line_index,
-        @byte_pointer,
+        @screen.rendered_offset(current_line, @byte_pointer),
         width,
         direction,
         splitter: ->(line, w) { @screen.split_segments_public(line, w) },
       )
       if target
-        @line_index, @byte_pointer = target
+        @line_index, rendered_byte = target
+        calculate_nearest_cursor(@screen.rendered_column(current_line, rendered_byte))
       else
         plain_line_step(direction)
       end
