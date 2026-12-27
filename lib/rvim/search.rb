@@ -28,23 +28,15 @@ module Rvim
       out
     end
 
-    def next_match(matches, line, col, direction, include_start: false, wrapscan: true)
+    def next_match(matches, line, col, direction, wrapscan: true)
       return nil if matches.empty?
 
       case direction
       when :forward
-        forward = if include_start
-          matches.find { |l, s, _| l > line || (l == line && s >= col) }
-        else
-          matches.find { |l, s, _| l > line || (l == line && s > col) }
-        end
+        forward = matches.find { |l, s, _| l > line || (l == line && s > col) }
         forward || (wrapscan ? matches.first : nil)
       when :backward
-        back = if include_start
-          matches.reverse_each.find { |l, _, e| l < line || (l == line && e <= col) }
-        else
-          matches.reverse_each.find { |l, _, e| l < line || (l == line && e < col) }
-        end
+        back = matches.reverse_each.find { |l, s, _| l < line || (l == line && s < col) }
         back || (wrapscan ? matches.last : nil)
       end
     end

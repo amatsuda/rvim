@@ -6490,6 +6490,7 @@ module Rvim
 
     private def reset_prompt
       @filter_prompt = false
+      @search_operator = nil
       @prompt_mode = nil
       @prompt_buffer = +''
     end
@@ -6501,25 +6502,27 @@ module Rvim
       clear_history_cursor
     end
 
-    private def rvim_enter_search_forward(key)
+    private def rvim_enter_search_forward(key, arg: 1)
+      @search_count = arg
       @prompt_mode = :search_forward
       @prompt_buffer = +''
       @status_message = nil
     end
 
-    private def rvim_enter_search_backward(key)
+    private def rvim_enter_search_backward(key, arg: 1)
+      @search_count = arg
       @prompt_mode = :search_backward
       @prompt_buffer = +''
       @status_message = nil
     end
 
-    private def rvim_search_next(key)
-      jump_to_search(@search_direction)
+    private def rvim_search_next(key, arg: 1)
+      jump_to_search(@search_direction, arg)
     end
 
-    private def rvim_search_prev(key)
+    private def rvim_search_prev(key, arg: 1)
       reverse = @search_direction == :forward ? :backward : :forward
-      jump_to_search(reverse)
+      jump_to_search(reverse, arg)
     end
 
     private def rvim_search_word_forward(key)
@@ -6567,11 +6570,22 @@ module Rvim
       line.byteslice(start_byte, end_byte - start_byte + 1)
     end
 
-    private def jump_to_search(direction)
+    # The start of the count-th match from the cursor.
+    private def search_target(matches, direction, count)
+      target = [@line_index, @byte_pointer]
+      count.times do
+        target = Rvim::Search.next_match(matches, target[0], target[1], direction, wrapscan: @settings.get(:wrapscan))
+        break unless target
+      end
+      target
+    end
+
+    private def jump_to_search(direction, count = 1)
       return unless @search_pattern
 
-      @search_matches = scan_pattern(@search_pattern) if @search_matches.empty?
-      target = Rvim::Search.next_match(@search_matches, @line_index, @byte_pointer, direction, wrapscan: @settings.get(:wrapscan))
+      # The buffer may have changed since the last search.
+      @search_matches = scan_pattern(@search_pattern)
+      target = search_target(@search_matches, direction, count)
       if target
         push_jump
         move_cursor_to(target[0], target[1])
@@ -6585,7 +6599,9 @@ module Rvim
     private def commit_search
       pattern = @prompt_buffer.dup
       direction = @prompt_mode == :search_forward ? :forward : :backward
+      operator = @search_operator
       reset_prompt
+      pattern = @search_pattern.to_s if pattern.empty? # the last one again
       return if pattern.empty?
 
       matches = scan_pattern(pattern)
@@ -6597,11 +6613,20 @@ module Rvim
       @search_pattern = pattern
       @search_direction = direction
       @search_matches = matches
-      target = Rvim::Search.next_match(matches, @line_index, @byte_pointer, direction, include_start: true)
-      if target
-        push_jump
-        move_cursor_to(target[0], target[1])
-      end
+      target = search_target(matches, direction, operator ? @rvim_last_op_count : @search_count || 1)
+      return unless target
+
+      push_jump
+      move_cursor_to(target[0], target[1])
+      finish_search_operator(operator) if operator
+    end
+
+    # The rest of an operator with / or ?, once the cursor has moved.
+    private def finish_search_operator(operator)
+      before = Rvim::BufferSnapshot.new(@buffer_of_lines)
+      apply_op_to_range(operator[:op], operator[:from], [@line_index, @byte_pointer],
+                        kind: operator[:kind], motion: operator[:motion])
+      push_undo_redo(true) if before.changed?(@buffer_of_lines) # Reline's input_key was bypassed
     end
 
     # Backcompat readers used by Screen for the prompt-mode rendering.
@@ -7458,6 +7483,7 @@ module Rvim
     VERTICAL_MOTION_CHARS = %W[j k + - \r].freeze
     # Exclusive motions subject to vim's "exclusive-linewise" rule.
     PARAGRAPH_MOTION_CHARS = %w[{ } ( )].freeze
+    SEARCH_MOTION_CHARS = %w[/ ? n N * #].freeze
 
     # Apply pending operator +op+ over the motion in +key+.
     private def run_operator_motion(op, key)
@@ -7476,6 +7502,10 @@ module Rvim
         # that key has moved the cursor instead of applying it now to a
         # cursor that hasn't moved (which made dt) / df, / dgg no-ops).
         defer_operator(op, pre, ch, linewise)
+        return
+      end
+      if @prompt_mode # d/pattern: finished by commit_search
+        @search_operator = { op: op, from: pre, motion: ch, kind: linewise ? :line : :char }
         return
       end
 
@@ -7586,9 +7616,9 @@ module Rvim
       forward = (pre <=> post) <= 0
       start_pos, end_pos = forward ? [pre, post] : [post, pre]
 
-      if kind == :char && PARAGRAPH_MOTION_CHARS.include?(motion)
+      if PARAGRAPH_MOTION_CHARS.include?(motion) || SEARCH_MOTION_CHARS.include?(motion)
         end_line_text = @buffer_of_lines[end_pos[0]].to_s
-        if forward && end_pos[0] == @buffer_of_lines.size - 1 && !end_line_text.strip.empty?
+        if PARAGRAPH_MOTION_CHARS.include?(motion) && forward && end_pos[0] == @buffer_of_lines.size - 1 && !end_line_text.strip.empty?
           # `}` ran into the end of the buffer: include the last char.
           inclusive = true
         elsif end_pos[1].zero? && end_pos[0] > start_pos[0]
