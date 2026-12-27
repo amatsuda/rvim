@@ -7106,7 +7106,7 @@ module Rvim
     private def take_operator_count
       count = @rvim_pending_op_count * [@vi_arg.to_i, 1].max
       @vi_arg = nil
-      count
+      @rvim_last_op_count = count
     end
 
     private def pending_op_doubled_key?(ch_str)
@@ -7182,10 +7182,18 @@ module Rvim
           end
         end
         # A motion that found nothing (fx with no x) cancels the operator.
-        next if post == pre && !(first_ch == 'g' && second == 'g')
+        # `t` also stays put when the target is the very next character.
+        adjacent = first_ch == 't' && @rvim_last_op_count == 1 && next_char_is?(second)
+        next if post == pre && !adjacent && !(first_ch == 'g' && second == 'g')
 
-        apply_op_to_range(op, pre, post, kind: linewise ? :line : :char, inclusive: inclusive)
+        apply_op_to_range(op, pre, post, kind: linewise ? :line : :char, inclusive: inclusive, single_char_ok: adjacent)
       end
+    end
+
+    private def next_char_is?(char)
+      line = current_line
+      following = @byte_pointer + mbchar_size_forward(line, @byte_pointer)
+      line.byteslice(following..).to_s.start_with?(char)
     end
 
     # vim's "cw" / "cW" special case: on a non-blank, change to the end

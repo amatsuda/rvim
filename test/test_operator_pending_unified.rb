@@ -143,4 +143,20 @@ class TestOperatorPendingUnified < Test::Unit::TestCase
     send_keys('u')
     assert_equal ['a', 'b', 'c'], @editor.buffer_of_lines
   end
+
+  def test_t_with_the_target_right_after_the_cursor
+    { 'a.b.c' => 'dt.', 'あ、い' => 'dt、' }.each do |line, keys|
+      setup_buffer(line)
+      send_keys(*keys.chars)
+      assert_equal [line[1..]], @editor.buffer_of_lines
+    end
+    setup_buffer('a.b')
+    send_keys('c', 't', '.', 'X', "\e")
+    assert_equal ['X.b'], @editor.buffer_of_lines
+    { 'abc' => 'dt.', 'a.b' => 'd2t.' }.each do |line, keys|
+      setup_buffer(line)
+      send_keys(*keys.chars)
+      assert_equal [line], @editor.buffer_of_lines, 'no such target'
+    end
+  end
 end
