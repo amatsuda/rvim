@@ -1186,14 +1186,22 @@ module Rvim
       @auto_indent = nil
     end
 
+    # With 'expandtab', Tab fills up to the next multiple of 'shiftwidth'
+    # in the indent (if 'smarttab'), else of 'softtabstop' or 'tabstop'.
     private def rvim_insert_tab(key, arg: 1)
-      if @settings.get(:expandtab)
-        n = @settings.get(:shiftwidth).to_i
-        n = 2 if n <= 0
-        insert_at_cursor(' ' * n)
-      else
-        insert_at_cursor("\t")
-      end
+      return insert_at_cursor("\t") unless @settings.get(:expandtab)
+
+      before = current_line.byteslice(0, @byte_pointer)
+      shiftwidth = @settings.get(:shiftwidth).to_i
+      shiftwidth = tab_columns unless shiftwidth.positive?
+      softtabstop = @settings.get(:softtabstop).to_i
+      softtabstop = shiftwidth if softtabstop.negative?
+
+      step = if @settings.get(:smarttab) && before.match?(/\A[ \t]*\z/) then shiftwidth
+             elsif softtabstop.positive? then softtabstop
+             else tab_columns
+             end
+      insert_at_cursor(' ' * (step - Rvim::Selection.width(before, tab_columns) % step))
     end
 
     private def rvim_digraph_start(key, arg: 1)

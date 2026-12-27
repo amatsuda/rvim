@@ -32,6 +32,32 @@ class TestExpandtab < Test::Unit::TestCase
     assert_equal '  ', @editor.buffer_of_lines[0]
   end
 
+  # Expected values were taken from NeoVim.
+  def assert_tab(before, expected, shiftwidth: 2, tabstop: 8, softtabstop: 0, smarttab: true)
+    { expandtab: true, shiftwidth: shiftwidth, tabstop: tabstop,
+      softtabstop: softtabstop, smarttab: smarttab }.each { |name, value| @editor.settings.set(name, value) }
+    @editor.instance_variable_set(:@buffer_of_lines, [+before])
+    @editor.instance_variable_set(:@byte_pointer, before.bytesize)
+    @editor.send(:rvim_insert_tab, nil)
+    assert_equal expected, @editor.buffer_of_lines[0]
+  end
+
+  def test_expandtab_fills_up_to_the_next_stop
+    assert_tab 'ab', 'ab      '
+    assert_tab 'abcdefgh', 'abcdefgh        '
+    assert_tab 'あ', 'あ      '
+    assert_tab 'ab', 'ab  ', softtabstop: 4
+    assert_tab 'abc', 'abc ', softtabstop: -1
+    assert_tab 'a', 'a ', tabstop: 2, softtabstop: 2
+  end
+
+  def test_expandtab_in_the_indent
+    assert_tab ' ', '  '
+    assert_tab '  ', '    '
+    assert_tab '', '        ', smarttab: false
+    assert_tab '', '    ', shiftwidth: 0, tabstop: 4
+  end
+
   def test_alias_et_via_set
     Rvim::Command.execute(@editor, Rvim::Command.parse(':set et'))
     assert_equal true, @editor.settings.get(:expandtab)
