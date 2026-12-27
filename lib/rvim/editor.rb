@@ -4612,7 +4612,8 @@ module Rvim
       # `.` itself isn't a change — it just replays the last one. If
       # we recorded it, the next `.` would replay [`.`] which would
       # recurse into rvim_dot indefinitely.
-      record_change_key(key, pre_idle, pre_buffer) unless @replaying || dot_replay_key?(key)
+      is_dot = dot_replay_key?(key)
+      record_change_key(key, pre_idle, pre_buffer) unless @replaying || is_dot
       record_macro_key(key) unless @replaying
 
       if @prompt_mode
@@ -4654,7 +4655,7 @@ module Rvim
       # Same skip as above: a bare `.` keystroke shouldn't update
       # last_change_keys — that would clobber the actual last change
       # we're trying to replay.
-      freeze_change_if_settled(pre_buffer) unless @replaying || dot_replay_key?(key)
+      freeze_change_if_settled(pre_buffer) unless @replaying || is_dot
       reconcile_modified_with_snapshot
       update_signature_popup(key, pre_mode)
       maybe_auto_complete_on_trigger(key)
@@ -5163,7 +5164,8 @@ module Rvim
     end
 
     private def dot_replay_key?(key)
-      key && key.method_symbol == :rvim_dot && editing_mode_label == :vi_command
+      # After a prefix such as `f` or `r`, the `.` is just a character.
+      key && key.method_symbol == :rvim_dot && @waiting_proc.nil? && editing_mode_label == :vi_command
     end
 
     private def record_change_key(key, was_idle, snapshot = nil)

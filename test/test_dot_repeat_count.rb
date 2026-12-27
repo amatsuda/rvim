@@ -71,4 +71,11 @@ class TestDotRepeatCount < Test::Unit::TestCase
     assert_repeat 'a b c d e f g h i', '"qd2w3.', 'f g h i'
     assert_repeat 'a|b|c|d|e|f|g|h', 'd2j1.', 'f|g|h'
   end
+
+  def test_a_dot_as_the_target_is_part_of_the_change
+    assert_repeat 'a.b.c.d', 'df..', 'c.d'
+    assert_repeat 'a.b.c.d.e', 'df.2.', 'd.e'
+    assert_repeat 'aa.bb.c', "ct.X\eww.", 'X.X.c'
+    assert_repeat 'abc', 'r.l.', '..c'
+  end
 end
