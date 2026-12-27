@@ -62,4 +62,19 @@ class TestFilterOperator < Test::Unit::TestCase
     assert_edit 'c|b|a', "!2\ex", '|b|a'
     assert_edit 'c|b|a', "!/a\ex", '|b|a'
   end
+
+  def test_a_blank_last_line_is_kept
+    assert_edit 'c|b|a||z|y', "!apsort\r", '|a|b|c|z|y'
+    assert_edit 'a||b', ":1,2!cat\r", 'a||b'
+    assert_edit 'a||b', ":2!cat\r", 'a||b'
+  end
+
+  def test_equalprg_keeps_blank_lines
+    editor = Rvim::Editor.new(Reline.core.config)
+    editor.settings.set(:equalprg, 'cat')
+    editor.instance_variable_set(:@buffer_of_lines, ['a', '', 'b'].map { |l| +l })
+    editor.apply_equal_to_lines(1, 1)
+    editor.apply_equal_to_lines(0, 1)
+    assert_equal ['a', '', 'b'], editor.buffer_of_lines
+  end
 end

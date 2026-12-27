@@ -6941,10 +6941,9 @@ module Rvim
       prg = @settings.get(:equalprg).to_s
       return if prg.empty?
 
-      result = Rvim::Filter.run(prg, input: lines.join("\n"), shell: @settings.get(:shell), shellcmdflag: @settings.get(:shellcmdflag))
+      result = Rvim::Filter.filter_lines(prg, lines, shell: @settings.get(:shell), shellcmdflag: @settings.get(:shellcmdflag))
       if result.success?
-        out_lines = result.stdout.chomp("\n").split("\n", -1)
-        replace_line_range(lo, hi, out_lines)
+        replace_line_range(lo, hi, Rvim::Filter.output_lines(result))
       else
         @status_message = "equalprg: #{result.stderr.lines.first&.chomp || 'failed'}"
       end
@@ -7108,9 +7107,9 @@ module Rvim
       reformatted = if formatprg.empty?
                       Rvim::Reformat.wrap(lines, width)
                     else
-                      result = Rvim::Filter.run(formatprg, input: lines.join("\n"), shell: @settings.get(:shell), shellcmdflag: @settings.get(:shellcmdflag))
+                      result = Rvim::Filter.filter_lines(formatprg, lines, shell: @settings.get(:shell), shellcmdflag: @settings.get(:shellcmdflag))
                       if result.success?
-                        result.stdout.chomp("\n").split("\n", -1)
+                        Rvim::Filter.output_lines(result)
                       else
                         @status_message = "formatprg: #{result.stderr.lines.first&.chomp || 'failed'}"
                         return

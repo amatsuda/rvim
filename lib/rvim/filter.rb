@@ -19,6 +19,18 @@ module Rvim
       Result.new(stdout: '', stderr: e.message, status: failed_status)
     end
 
+    # Every line sent to a program ends with a line break, the last one
+    # too. Without it a blank last line would be lost.
+    def self.filter_lines(cmd, lines, **options)
+      run(cmd, input: lines.map { |line| "#{line}\n" }.join, **options)
+    end
+
+    # The lines in the output of a program, at least one.
+    def self.output_lines(result)
+      lines = result.stdout.chomp("\n").split("\n", -1)
+      lines.empty? ? [''] : lines
+    end
+
     def self.failed_status
       Struct.new(:success?, :exitstatus).new(false, 1)
     end

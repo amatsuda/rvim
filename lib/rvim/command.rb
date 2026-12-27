@@ -1863,17 +1863,15 @@ module Rvim
 
     def self.execute_filter(editor, parsed)
       start_line, end_line = resolve_sub_range(editor, parsed.range)
-      input = editor.buffer_of_lines[start_line..end_line].join("\n")
+      lines = editor.buffer_of_lines[start_line..end_line]
       cmd = expand_filenames(editor, parsed.arg.to_s)
-      result = Rvim::Filter.run(cmd, input: input, shell: editor.settings.get(:shell), shellcmdflag: editor.settings.get(:shellcmdflag))
+      result = Rvim::Filter.filter_lines(cmd, lines, shell: editor.settings.get(:shell), shellcmdflag: editor.settings.get(:shellcmdflag))
       unless result.success?
         editor.status_message = filter_error_status(result)
         return
       end
 
-      out_lines = result.stdout.chomp("\n").split("\n", -1)
-      out_lines = [''] if out_lines.empty?
-      editor.replace_line_range(start_line, end_line, out_lines)
+      editor.replace_line_range(start_line, end_line, Rvim::Filter.output_lines(result))
     end
 
     def self.execute_read(editor, parsed)
