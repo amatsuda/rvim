@@ -4733,10 +4733,12 @@ module Rvim
       else
         @status_message = nil
         typed = @waiting_proc.nil? # and not e.g. the name of a register
+        maybe_expand_insert_abbreviation(key) if typed && pre_mode == :vi_insert
+        pre_cursor = [@line_index, @byte_pointer]
         super
         @modified = true if pre_buffer.changed?(@buffer_of_lines)
-        maybe_expand_insert_abbreviation(key) if typed
         align_closing_brace(key) if typed && pre_mode == :vi_insert
+        track_insert_start(pre_cursor, pre_buffer) if pre_mode == :vi_insert
       end
 
       sync_current_buffer_lines
@@ -5059,6 +5061,7 @@ module Rvim
         # and every keystroke collapse into a single undo step. Matches
         # vim/NeoVim's "one undo per insert session" UX.
         @insert_undo_base = pre_undo_base
+        @insert_start = [@line_index, @byte_pointer]
         @autocommands&.fire(:insertenter, @filepath.to_s, self)
       end
     end
@@ -5220,27 +5223,36 @@ module Rvim
       end
     end
 
+    # Expand the abbreviation in front of the cursor when key ends it, before
+    # the key itself is handled. Esc and Enter end it too.
     private def maybe_expand_insert_abbreviation(key)
       return if @abbreviations.nil? || @abbreviations.empty?(:insert)
-      return unless editing_mode_label == :vi_insert
-      return if @prompt_mode
 
-      ch = key.char
-      return if ch.nil?
+      ch = charify(key.char)
+      return unless word_terminator?(ch)
+      return if ["\x7F", "\b"].include?(ch) || (ch == "\t" && @settings.get(:expandtab))
 
-      ch_str = ch.is_a?(Integer) ? ch.chr : ch.to_s
-      return unless word_terminator?(ch_str)
+      # Only text that was typed now counts, not what was there before.
+      line = current_line
+      from = @insert_start&.first == @line_index ? [@insert_start.last, @byte_pointer].min : 0
+      typed = line.byteslice(from, line.bytesize - from)
+      word_start, word_end, entry = @abbreviations.find(typed, @byte_pointer - from, :insert)
+      return unless entry
 
-      line = @buffer_of_lines[@line_index] || ''
-      detection = @abbreviations.detect(line, @byte_pointer, :insert)
-      return unless detection
-
-      word_start, word_end, entry = detection
-      head = line.byteslice(0, word_start) || +''
-      tail = line.byteslice(word_end, line.bytesize - word_end) || +''
-      @buffer_of_lines[@line_index] = String.new(head + entry.rhs + tail, encoding: encoding)
-      @byte_pointer = word_start + entry.rhs.bytesize + (line.bytesize - word_end)
+      word_start += from
+      word_end += from
+      rest = line.byteslice(word_end, line.bytesize - word_end)
+      @buffer_of_lines[@line_index] = String.new(line.byteslice(0, word_start) + entry.rhs + rest, encoding: encoding)
+      @byte_pointer = word_start + entry.rhs.bytesize
       @modified = true
+    end
+
+    # Where the text typed in this insert begins: at the cursor, once it is
+    # moved or goes back beyond the beginning.
+    private def track_insert_start(before, pre_buffer)
+      cursor = [@line_index, @byte_pointer]
+      moved = cursor != before && !pre_buffer.changed?(@buffer_of_lines)
+      @insert_start = cursor if @insert_start.nil? || moved || (cursor <=> @insert_start).negative?
     end
 
     private def word_terminator?(ch_str)

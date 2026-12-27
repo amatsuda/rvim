@@ -34,7 +34,7 @@ class TestNonAsciiText < Test::Unit::TestCase
 
   def test_abbreviations
     assert_edit 'été', ":iab foo bar\rA foo \e", 'été bar '
-    assert_edit 'été', ":iab foo bar\rAfoo \e", 'étéfoo '
+    assert_edit 'été', ":iab foo bar\rAéfoo \e", 'étééfoo '
     assert_edit 'x', ":iab é bar\rA é \e", 'x bar '
   end
 

@@ -44,8 +44,11 @@ module Rvim
       # The terminator was just inserted before the byte pointer; the word ends
       # in front of it.
       word_end = byte_pointer - line.byteslice(0, byte_pointer)[-1].bytesize
-      return nil if word_end <= 0
+      find(line, word_end, mode)
+    end
 
+    # The abbreviation right before word_end, in the same form.
+    def find(line, word_end, mode)
       lhs = Completion.base_at(line, word_end)
       return nil if lhs.empty?
 
