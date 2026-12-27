@@ -15,6 +15,8 @@ class TestDotRepeatCount < Test::Unit::TestCase
     @editor.instance_variable_set(:@buffer_of_lines, text.split('|').map { |l| +l })
     @editor.instance_variable_set(:@line_index, 0)
     @editor.instance_variable_set(:@byte_pointer, 0)
+    @editor.instance_variable_set(:@undo_redo_history, [[@editor.buffer_of_lines.map(&:dup), 0, 0]])
+    @editor.instance_variable_set(:@undo_redo_index, 0)
     @editor.config.editing_mode = :vi_command
     @editor.write_register('old', :char)
     keys.each_char do |ch|
@@ -77,5 +79,12 @@ class TestDotRepeatCount < Test::Unit::TestCase
     assert_repeat 'a.b.c.d.e', 'df.2.', 'd.e'
     assert_repeat 'aa.bb.c', "ct.X\eww.", 'X.X.c'
     assert_repeat 'abc', 'r.l.', '..c'
+  end
+
+  def test_undo_and_redo_are_not_repeated
+    assert_repeat 'abc', 'xu.', 'bc'
+    assert_repeat 'abc', "xu\x12.", 'c'
+    assert_repeat LINES, 'ddjxu.', 'b||d|e|f'
+    assert_repeat 'abcd', 'x2u.', 'bcd'
   end
 end

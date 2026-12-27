@@ -4612,8 +4612,9 @@ module Rvim
       # `.` itself isn't a change — it just replays the last one. If
       # we recorded it, the next `.` would replay [`.`] which would
       # recurse into rvim_dot indefinitely.
-      is_dot = dot_replay_key?(key)
-      record_change_key(key, pre_idle, pre_buffer) unless @replaying || is_dot
+      # Nor are undo and redo, which `.` doesn't repeat.
+      unrecorded = @replaying || dot_replay_key?(key) || (idle_for_recording? && %i[undo redo].include?(key.method_symbol))
+      record_change_key(key, pre_idle, pre_buffer) unless unrecorded
       record_macro_key(key) unless @replaying
 
       if @prompt_mode
@@ -4655,7 +4656,7 @@ module Rvim
       # Same skip as above: a bare `.` keystroke shouldn't update
       # last_change_keys — that would clobber the actual last change
       # we're trying to replay.
-      freeze_change_if_settled(pre_buffer) unless @replaying || is_dot
+      freeze_change_if_settled(pre_buffer) unless unrecorded
       reconcile_modified_with_snapshot
       update_signature_popup(key, pre_mode)
       maybe_auto_complete_on_trigger(key)
