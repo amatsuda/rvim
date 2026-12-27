@@ -7585,8 +7585,9 @@ module Rvim
 
       if PARAGRAPH_MOTION_CHARS.include?(motion) || SEARCH_MOTION_CHARS.include?(motion)
         end_line_text = @buffer_of_lines[end_pos[0]].to_s
-        if PARAGRAPH_MOTION_CHARS.include?(motion) && forward && end_pos[0] == @buffer_of_lines.size - 1 && !end_line_text.strip.empty?
-          # `}` ran into the end of the buffer: include the last char.
+        if PARAGRAPH_MOTION_CHARS.include?(motion) && forward && end_pos[0] == @buffer_of_lines.size - 1 && !end_line_text.strip.empty? &&
+           !(motion == ')' && Rvim::TextMotion.sentence_start?(@buffer_of_lines, *end_pos))
+          # } or ) ran into the end of the buffer: include the last char.
           inclusive = true
         elsif end_pos[1].zero? && end_pos[0] > start_pos[0]
           # :help exclusive-linewise — an exclusive motion ending in

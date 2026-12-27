@@ -33,7 +33,7 @@ module Rvim
 
                 ni += 1
               end
-              return [buffer.size - 1, [(buffer[-1] || '').bytesize - 1, 0].max]
+              return last_character(buffer)
             end
           end
           i += 1
@@ -41,7 +41,16 @@ module Rvim
         li += 1
         bp = 0
       end
-      [buffer.size - 1, [(buffer[-1] || '').bytesize - 1, 0].max]
+      last_character(buffer)
+    end
+
+    def self.last_character(buffer)
+      line = buffer[-1] || ''
+      [buffer.size - 1, line.bytesize - (line.empty? ? 0 : Reline::Unicode.get_prev_mbchar_size(line, line.bytesize))]
+    end
+
+    def self.sentence_start?(buffer, line_index, byte_pointer)
+      prev_sentence(buffer, line_index, byte_pointer + 1) == [line_index, byte_pointer]
     end
 
     def self.prev_sentence(buffer, line_index, byte_pointer)
@@ -49,7 +58,7 @@ module Rvim
 
       # Walk backward; find the previous sentence-end punctuation strictly
       # before the cursor. The sentence-start we want is the first non-blank
-      # AFTER that punctuation. If no punctuation found, jump to (0, first
+      # AFTER that punctuation, if that is before the cursor too. If no punctuation found, jump to (0, first
       # non-blank).
       li = line_index
       bp = byte_pointer - 1
@@ -60,7 +69,8 @@ module Rvim
           c = line.byteslice(bp, 1).b
           if c =~ SENTENCE_END
             # Sentence start = first non-blank after this punctuation.
-            return advance_to_first_nonblank(buffer, li, bp + 1)
+            start = advance_to_first_nonblank(buffer, li, bp + 1)
+            return start if (start <=> [li, bp]).positive? && (start <=> [line_index, byte_pointer]).negative?
           end
           bp -= 1
         end
