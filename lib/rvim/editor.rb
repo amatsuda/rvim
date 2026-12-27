@@ -1985,7 +1985,7 @@ module Rvim
       word = word_at_cursor
       return unless word
 
-      pattern = "\\b#{Regexp.escape(word)}\\b"
+      pattern = Rvim::WordClass.pattern_for(word)
       matches = Rvim::Search.scan(@buffer_of_lines, pattern, ignorecase: false)
       return if matches.empty?
 
@@ -6534,10 +6534,10 @@ module Rvim
     end
 
     private def search_word_under_cursor(direction)
-      word = word_at_cursor
+      word, start = word_and_start_at_cursor(or_next: true)
       return unless word
 
-      pattern = "\\b#{Regexp.escape(word)}\\b"
+      pattern = Rvim::WordClass.pattern_for(word)
       matches = scan_pattern(pattern)
       if matches.empty?
         @status_message = "E486: Pattern not found: #{word}"
@@ -6546,7 +6546,7 @@ module Rvim
       @search_pattern = pattern
       @search_direction = direction
       @search_matches = matches
-      target = Rvim::Search.next_match(matches, @line_index, @byte_pointer, direction, wrapscan: @settings.get(:wrapscan))
+      target = Rvim::Search.next_match(matches, @line_index, start, direction, wrapscan: @settings.get(:wrapscan))
       if target
         push_jump
         move_cursor_to(target[0], target[1])
@@ -6556,18 +6556,23 @@ module Rvim
     end
 
     private def word_at_cursor
+      word, = word_and_start_at_cursor
+      word
+    end
+
+    # The word under the cursor or, on something else and with or_next, the
+    # next one on the line. And the byte it starts at.
+    private def word_and_start_at_cursor(or_next: false)
       line = @buffer_of_lines[@line_index] || ''
-      return nil if line.empty?
-
-      pos = [@byte_pointer, line.bytesize - 1].min
-      ch = line.byteslice(pos, 1)
-      return nil unless ch && ch =~ /\w/
-
-      start_byte = pos
-      start_byte -= 1 while start_byte > 0 && line.byteslice(start_byte - 1, 1) =~ /\w/
-      end_byte = pos
-      end_byte += 1 while end_byte < line.bytesize - 1 && line.byteslice(end_byte + 1, 1) =~ /\w/
-      line.byteslice(start_byte, end_byte - start_byte + 1)
+      from = 0
+      line.each_char.chunk_while { |a, b| word_class(a, false) == word_class(b, false) }.each do |chars|
+        word = chars.join
+        from += word.bytesize
+        next if from <= @byte_pointer && from < line.bytesize
+        return [word, from - word.bytesize] unless %i[space punct].include?(word_class(chars.first, false))
+        break unless or_next
+      end
+      nil
     end
 
     # The start of the count-th match from the cursor.
@@ -6732,42 +6737,8 @@ module Rvim
       arg.times { advance_word_end(big: true) || break }
     end
 
-    # Classify a single character (which may be multibyte). Vim's word
-    # motion treats different Unicode blocks as separate word groups, so
-    # 'abc' (Latin) and 'あいう' (Hiragana) are distinct classes — 'w'
-    # stops at a script change. With `big: true` (for W/B/E motions) the
-    # only word boundary is whitespace, matching vim.
     private def word_class(mbchar, big)
-      return :space if mbchar.nil? || mbchar.empty?
-
-      first = mbchar.getbyte(0)
-      return :space if first == 0x20 || first == 0x09 # space / tab
-      return :word if big
-
-      if first < 0x80
-        mbchar =~ /\w/ ? :word : :punct
-      else
-        cp =
-          begin
-            mbchar.codepoints.first
-          rescue ArgumentError, Encoding::UndefinedConversionError
-            nil
-          end
-        return :other_mbword if cp.nil?
-
-        case cp
-        when 0x3040..0x309F then :hiragana
-        when 0x30A0..0x30FF then :katakana
-        when 0x4E00..0x9FFF, 0x3400..0x4DBF then :cjk_ideograph
-        when 0xFF00..0xFFEF then :halfwidth
-        when 0x3000..0x303F then :cjk_punct
-        when 0x00A0..0x024F then :latin_extended
-        when 0x0400..0x04FF then :cyrillic
-        when 0x0370..0x03FF then :greek
-        when 0xAC00..0xD7AF then :hangul
-        else :other_mbword
-        end
-      end
+      Rvim::WordClass.of(mbchar, big)
     end
 
     private def mbchar_at(line, pos)
@@ -7589,11 +7560,11 @@ module Rvim
     private def change_word(big)
       line = current_line
       chars = line.byteslice(@byte_pointer..).to_s.each_char.first(2)
-      return false if chars.empty? || chars[0].match?(/\s/)
+      return false if chars.empty? || word_class(chars[0], big) == :space
 
       count = take_operator_count
       pre = [@line_index, @byte_pointer]
-      at_word_end = chars[1].nil? || chars[1].match?(/\s/) || (!big && cw_word_class(chars[0]) != cw_word_class(chars[1]))
+      at_word_end = word_class(chars[0], big) != word_class(chars[1], big)
       remaining = at_word_end ? count - 1 : count
       if remaining.positive?
         sym = big ? :vi_end_big_word : :vi_end_word
@@ -7601,10 +7572,6 @@ module Rvim
       end
       apply_op_to_range(:change, pre, [@line_index, @byte_pointer], kind: :char, inclusive: true, single_char_ok: true)
       true
-    end
-
-    private def cw_word_class(ch)
-      ch.match?(/[[:word:]]/) ? :word : :punct
     end
 
     private def apply_op_to_range(op, pre, post, kind:, inclusive: false, motion: nil, single_char_ok: false)
@@ -7897,14 +7864,14 @@ module Rvim
       n.times do
         li = @line_index
         chars = @buffer_of_lines[li].to_s.byteslice(0, @byte_pointer).to_s.chars
-        cls = ->(c) { c.match?(/\s/) ? :blank : (big ? :word : cw_word_class(c)) }
+        cls = ->(c) { word_class(c, big) }
         here = @buffer_of_lines[li].to_s.byteslice(@byte_pointer..).to_s[0]
-        start_class = here && !here.match?(/\s/) ? cls.call(here) : nil
+        start_class = cls.call(here)
         # Skip the rest of the word we're on, then blanks (crossing
         # lines; an empty line counts as a word end), then land.
-        chars.pop while chars.any? && start_class && cls.call(chars.last) == start_class
+        chars.pop while chars.any? && start_class != :space && cls.call(chars.last) == start_class
         loop do
-          chars.pop while chars.any? && chars.last.match?(/\s/)
+          chars.pop while chars.any? && cls.call(chars.last) == :space
           break if chars.any?
           break if li.zero?
 

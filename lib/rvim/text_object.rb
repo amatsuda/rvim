@@ -135,7 +135,7 @@ module Rvim
       line = editor.buffer_of_lines[line_index] || ''
       return nil if line.empty?
 
-      classes = line.each_char.map { |ch| char_class(ch, big) }
+      classes = line.each_char.map { |ch| Rvim::WordClass.of(ch, big) }
       last = classes.size - 1
       pos = [line.byteslice(0, editor.byte_pointer).to_s.scrub('').length, last].min
       cls = classes[pos]
@@ -161,21 +161,6 @@ module Rvim
       start_col = line[0, first].bytesize
       end_col = line[0, stop].bytesize
       Rvim::Selection.from(:char, [line_index, start_col], [line_index, end_col], editor.buffer_of_lines)
-    end
-
-    # Runs of the same class make up a word. Like vim, Japanese text is
-    # divided where the script changes.
-    def char_class(char, big)
-      return :space if char.match?(/\s/)
-      return :word if big
-
-      case char
-      when /[\u3040-\u309F]/ then :hiragana
-      when /[\u30A0-\u30FF]/ then :katakana
-      when /\p{Han}/ then :han
-      when /[[:word:]]/ then :word
-      else :punct
-      end
     end
 
     def quote(editor, char, inclusive:)
