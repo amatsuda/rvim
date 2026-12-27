@@ -4459,6 +4459,7 @@ module Rvim
         # so `.` can replay the full sequence.
         op_pre_buffer = Rvim::BufferSnapshot.new(@buffer_of_lines)
         op_pre_mode = editing_mode_label
+        op_undo_base = undo_base
         record_change_key(key, false) unless @replaying || dot_replay_key?(key)
         record_macro_key(key) unless @replaying
 
@@ -4466,7 +4467,7 @@ module Rvim
         case action
         when :handled
           sync_current_buffer_lines
-          capture_special_marks(op_pre_buffer, op_pre_mode)
+          capture_special_marks(op_pre_buffer, op_pre_mode, op_undo_base)
           freeze_change_if_settled(op_pre_buffer) unless @replaying || dot_replay_key?(key)
           return
         when :handed_off then return
@@ -4486,7 +4487,7 @@ module Rvim
             push_undo_redo(true)
           end
           sync_current_buffer_lines
-          capture_special_marks(op_pre_buffer, op_pre_mode)
+          capture_special_marks(op_pre_buffer, op_pre_mode, op_undo_base)
           freeze_change_if_settled(op_pre_buffer) unless @replaying || dot_replay_key?(key)
           return
         end
@@ -4570,6 +4571,7 @@ module Rvim
       pre_buffer = Rvim::BufferSnapshot.new(@buffer_of_lines)
       pre_mode = editing_mode_label
       pre_count = @vi_arg
+      pre_undo_base = undo_base
       # `.` itself isn't a change — it just replays the last one. If
       # we recorded it, the next `.` would replay [`.`] which would
       # recurse into rvim_dot indefinitely.
@@ -4582,9 +4584,8 @@ module Rvim
         # A pending prefix (`"`, `f`, ...) gets its character first, so the
         # `a` in `"ap` or the `d` in `fd` isn't run as a visual command.
         if @waiting_proc.nil? && intercept_visual_key(key)
-          # Reline's input_key was bypassed, so push undo manually. When an
-          # insert follows (`c`), the whole insert session is the undo step.
-          push_undo_redo(true) if editing_mode_label != :vi_insert && pre_buffer.changed?(@buffer_of_lines)
+          # Reline's input_key was bypassed, so push undo manually.
+          push_undo_redo(true) if pre_buffer.changed?(@buffer_of_lines)
         else
           super
           @modified = true if pre_buffer.changed?(@buffer_of_lines)
@@ -4610,7 +4611,7 @@ module Rvim
 
       sync_current_buffer_lines
       reconcile_prompt_prefix
-      capture_special_marks(pre_buffer, pre_mode)
+      capture_special_marks(pre_buffer, pre_mode, pre_undo_base)
       start_counted_insert(key, pre_count) if pre_mode == :vi_command && editing_mode_label == :vi_insert
       # Same skip as above: a bare `.` keystroke shouldn't update
       # last_change_keys — that would clobber the actual last change
@@ -4901,7 +4902,7 @@ module Rvim
       Reline::Key.new(ch, sym, false)
     end
 
-    private def capture_special_marks(pre_buffer, pre_mode)
+    private def capture_special_marks(pre_buffer, pre_mode, pre_undo_base = nil)
       changed = pre_buffer.is_a?(Rvim::BufferSnapshot) ? pre_buffer.changed?(@buffer_of_lines) : pre_buffer != @buffer_of_lines
       if changed
         @last_change_pos = [@line_index, @byte_pointer]
@@ -4918,14 +4919,15 @@ module Rvim
         @replace_originals = nil
         finalize_block_insert
         finish_counted_insert
-        collapse_insert_undo_history
+        collapse_undo_since(@insert_undo_base)
+        @insert_undo_base = nil
         @autocommands&.fire(:insertleave, @filepath.to_s, self)
       elsif pre_mode == :vi_command && cur_mode == :vi_insert
-        # Remember where the undo history was when insert started so
-        # we can collapse every per-keystroke entry into a single
-        # undo step on insert-leave. Matches vim/NeoVim's "one undo
-        # per insert session" UX.
-        @insert_undo_start_index = @undo_redo_index
+        # Remember the undo history from before the command that started
+        # the insert, so that on insert-leave its own change (`o`, `cw`)
+        # and every keystroke collapse into a single undo step. Matches
+        # vim/NeoVim's "one undo per insert session" UX.
+        @insert_undo_base = pre_undo_base
         @autocommands&.fire(:insertenter, @filepath.to_s, self)
       end
     end
@@ -4985,26 +4987,33 @@ module Rvim
       @current_buffer&.fire_lines_event(0, size, @buffer_of_lines.size)
     end
 
-    # Reline pushes an undo entry on every key that mutates the
-    # buffer. In vim's model, an entire insert session (i...Esc) is
-    # one undo step. On insert-leave, replace the intermediate
-    # entries with just the final state — undo jumps straight back
-    # to the pre-insert snapshot; redo replays straight to the
-    # post-insert one.
-    private def collapse_insert_undo_history
-      start = @insert_undo_start_index
-      @insert_undo_start_index = nil
-      return if start.nil?
-      return unless @undo_redo_history
-      return if @undo_redo_index <= start + 1 # nothing to collapse
+    # The undo history up to the current state. Kept as a copy, not an
+    # index, because Reline drops the oldest entries of a long history.
+    private def undo_base
+      { buffer: @current_buffer, entries: @undo_redo_history[0..@undo_redo_index] }
+    end
 
-      final = @undo_redo_history[@undo_redo_index]
-      @undo_redo_history = @undo_redo_history[0..start] + [final]
-      @undo_redo_index = start + 1
-      if @undo_timestamps && @undo_timestamps.size > start
-        final_ts = @undo_timestamps[@undo_redo_index] || @undo_timestamps.last || Time.now
-        @undo_timestamps = @undo_timestamps[0..start] + [final_ts]
+    # Reline pushes an undo entry on every key that mutates the
+    # buffer. Replace the entries pushed since `base` with just the
+    # current state, so that undo jumps straight back to the state at
+    # `base` and redo straight to this one.
+    private def collapse_undo_since(base)
+      return unless base && base[:buffer].equal?(@current_buffer)
+
+      entries = base[:entries]
+      return if @undo_redo_index < entries.size - 1 # went back past the base
+
+      if @buffer_of_lines == entries.last.first
+        return if @undo_redo_index == entries.size - 1
+
+        @undo_redo_history = entries
+      else
+        @undo_redo_history = entries + [[@buffer_of_lines.dup, @byte_pointer, @line_index]]
+        @undo_timestamps = (@undo_timestamps || []).first(entries.size)
+        @undo_timestamps[entries.size] = Time.now
+        @undo_redo_history.shift if @undo_redo_history.size > MAX_UNDO_REDO_HISTORY_SIZE
       end
+      @undo_redo_index = @undo_redo_history.size - 1
     end
 
     private def maybe_expand_insert_abbreviation(key)

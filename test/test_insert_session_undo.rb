@@ -21,8 +21,7 @@ class TestInsertSessionUndo < Test::Unit::TestCase
   # then leave insert mode (triggers the collapse).
   def insert_session(text)
     @editor.config.editing_mode = :vi_insert
-    @editor.instance_variable_set(:@insert_undo_start_index,
-                                  @editor.instance_variable_get(:@undo_redo_index))
+    base = @editor.send(:undo_base)
     text.each_char do |ch|
       line = @editor.buffer_of_lines[@editor.line_index]
       @editor.buffer_of_lines[@editor.line_index] = line + ch
@@ -31,7 +30,7 @@ class TestInsertSessionUndo < Test::Unit::TestCase
       @editor.send(:push_undo_redo, true)
     end
     @editor.config.editing_mode = :vi_command
-    @editor.send(:collapse_insert_undo_history)
+    @editor.send(:collapse_undo_since, base)
   end
 
   def history
@@ -78,10 +77,9 @@ class TestInsertSessionUndo < Test::Unit::TestCase
   def test_empty_insert_session_does_not_corrupt_history
     pre = history.size
     @editor.config.editing_mode = :vi_insert
-    @editor.instance_variable_set(:@insert_undo_start_index,
-                                  @editor.instance_variable_get(:@undo_redo_index))
+    base = @editor.send(:undo_base)
     @editor.config.editing_mode = :vi_command
-    @editor.send(:collapse_insert_undo_history)
+    @editor.send(:collapse_undo_since, base)
     assert_equal pre, history.size, 'no new entries when no edits happened'
   end
 
