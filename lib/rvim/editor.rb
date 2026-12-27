@@ -4477,6 +4477,10 @@ module Rvim
 
       if @confirm_question
         handle_confirm_key(key)
+        if @confirm_undo_base && !@confirm_question
+          record_undo_step_since(@confirm_undo_base)
+          @confirm_undo_base = nil
+        end
         return
       end
 
@@ -4916,7 +4920,7 @@ module Rvim
       saved_status = @status_message if mapping.silent
       begin
         if mapping.callback
-          mapping.callback.call
+          command_undo_step { mapping.callback.call }
         elsif mapping.recursive
           mapping.rhs.each_char { |c| dispatch_synthesized_key(c) }
         else
@@ -5084,7 +5088,11 @@ module Rvim
     # The undo history up to the current state. Kept as a copy, not an
     # index, because Reline drops the oldest entries of a long history.
     private def undo_base
-      { buffer: @current_buffer, entries: @undo_redo_history[0..@undo_redo_index] }
+      {
+        buffer: @current_buffer,
+        entries: @undo_redo_history[0..@undo_redo_index],
+        newest: @undo_redo_history.last,
+      }
     end
 
     # Reline pushes an undo entry on every key that mutates the
@@ -5120,6 +5128,31 @@ module Rvim
       # them again for the key that started the replay, which would leave
       # an undo step that changes nothing.
       @restoring = true
+    end
+
+    # Record what a `:` command or a Lua mapping changes as one undo step.
+    # Reline does that only for the keys it handles itself.
+    private def command_undo_step
+      base = undo_base
+      yield
+    ensure
+      if @confirm_question
+        @confirm_undo_base ||= base # :s///c goes on until the last answer
+      else
+        record_undo_step_since(base)
+      end
+    end
+
+    private def record_undo_step_since(base)
+      # :undo and :redo ask for the current key not to be recorded.
+      @restoring = false
+      return unless base[:buffer].equal?(@current_buffer)
+
+      if !@undo_redo_history.last.equal?(base[:newest])
+        collapse_undo_since(base) # steps recorded by e.g. :normal
+      elsif @undo_redo_history[@undo_redo_index].first != @buffer_of_lines
+        push_undo_redo(true)
+      end
     end
 
     private def maybe_expand_insert_abbreviation(key)
@@ -6311,7 +6344,7 @@ module Rvim
         parsed = Rvim::Command.parse(@prompt_buffer)
         @prompt_mode = nil
         @prompt_buffer = +''
-        Rvim::Command.execute(self, parsed) if parsed
+        command_undo_step { Rvim::Command.execute(self, parsed) } if parsed
       when :search_forward, :search_backward
         commit_search
       when :ex_input
@@ -6319,7 +6352,7 @@ module Rvim
         # A single '.' on its own line ends input.
         if @prompt_buffer == '.'
           @prompt_buffer = +''
-          commit_ex_input
+          command_undo_step { commit_ex_input }
         else
           append_ex_input_line(@prompt_buffer)
           @prompt_buffer = +''
