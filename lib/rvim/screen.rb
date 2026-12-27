@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
 module Rvim
+  # The terminal went away (or input hit EOF): nothing more can be read
+  # or drawn, so the main loop has to end instead of retrying.
+  class TerminalClosed < StandardError; end
+
   class Screen
     SMCUP = "\e[?1049h"
     RMCUP = "\e[?1049l"
@@ -159,8 +163,12 @@ module Rvim
       out << cursor_shape_for_mode
       out << SHOW_CURSOR
 
-      $stdout.write(out)
-      $stdout.flush
+      begin
+        $stdout.write(out)
+        $stdout.flush
+      rescue Errno::EIO, Errno::ENXIO, Errno::EPIPE => e
+        raise TerminalClosed, "error writing to the terminal (#{e.message})"
+      end
     end
 
     def cursor_shape_for_mode

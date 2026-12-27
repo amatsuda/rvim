@@ -6745,7 +6745,8 @@ module Rvim
       false
     end
 
-    LINEWISE_MOTION_CHARS = %W[j k G H M L + - _ ].freeze
+    LINEWISE_MOTION_CHARS = %W[j k G H M L + - _ 
+].freeze
     LINEWISE_CTRL_BYTES = [0x04, 0x15].freeze # Ctrl-D, Ctrl-U
 
     private def linewise_motion?(key)
@@ -7837,6 +7838,11 @@ module Rvim
               if ready
                 Reline.core.send(:read_io, timeout) do |inputs|
                   inputs.each do |key|
+                    # Reline reports EOF / EIO on input as an empty key.
+                    if key.char.nil? && key.method_symbol.nil?
+                      raise TerminalClosed, 'error reading from the terminal'
+                    end
+
                     editor.set_pasting_state(Reline::IOGate.in_pasting?)
                     editor.update(key)
                   end
@@ -7852,6 +7858,8 @@ module Rvim
           rescue Interrupt
             # Ctrl-C that lands outside read_io (mid-render, mid-pump).
             editor.handle_ctrl_c_interrupt
+          rescue TerminalClosed
+            raise
           rescue StandardError => e
             # A bug in one key handler, pump or the renderer must not take
             # the whole editor (and every unsaved buffer) down with it.
@@ -7859,21 +7867,41 @@ module Rvim
             editor.report_internal_error(e)
           end
         end
+      rescue TerminalClosed => e
+        recovered = editor.emergency_save
+        ignoring_dead_terminal { screen.teardown }
+        screen = nil
+        ignoring_dead_terminal do
+          $stderr.puts "rvim: #{e.message}, exiting"
+          recovered.each { |path| $stderr.puts "rvim: unsaved changes written to #{path}" }
+        end
+        return 1
       rescue Exception => e # rubocop:disable Lint/RescueException
         recovered = editor&.emergency_save || []
         unless e.is_a?(SystemExit)
-          screen&.teardown
+          ignoring_dead_terminal { screen&.teardown }
           screen = nil
-          recovered.each { |path| $stderr.puts "rvim: unsaved changes written to #{path}" }
+          ignoring_dead_terminal do
+            recovered.each { |path| $stderr.puts "rvim: unsaved changes written to #{path}" }
+          end
         end
         raise
       ensure
         editor&.finalize
-        screen&.teardown
-        Reline::IOGate.deprep(otio) if otio
+        ignoring_dead_terminal { screen&.teardown }
+        ignoring_dead_terminal { Reline::IOGate.deprep(otio) } if otio
       end
       editor&.exit_code || 0
     end
+
+    # Restoring the terminal on the way out is pointless, and must not
+    # raise, when the terminal is what we just lost.
+    def self.ignoring_dead_terminal
+      yield
+    rescue SystemCallError, IOError
+      nil
+    end
+    private_class_method :ignoring_dead_terminal
 
     def self.state_dir
       base = ENV['XDG_STATE_HOME'].to_s
