@@ -4608,6 +4608,9 @@ module Rvim
       end
 
       if @rvim_pending_filter_op
+        # Part of the change for `.` and of a macro, like the keys after it.
+        record_change_key(key, false) unless @replaying
+        record_macro_key(key) unless @replaying
         # '!!' = current line; otherwise capture motion and prefill ex prompt.
         ch = key.char
         if ch == '!'
