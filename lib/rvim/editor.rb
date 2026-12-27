@@ -1474,6 +1474,7 @@ module Rvim
     end
 
     private def enter_pending_op(op, count)
+      @operator_column = current_byte_pointer_cursor
       @rvim_pending_op = op
       @rvim_pending_op_count = (count.is_a?(Integer) && count > 0) ? count : 1
     end
@@ -1924,8 +1925,7 @@ module Rvim
       explicit_count ||= arg if arg.is_a?(Integer) && arg > 1
       target = explicit_count ? (explicit_count - 1).clamp(0, last) : last
       push_jump
-      @line_index = target
-      @byte_pointer = sol_byte_for(@line_index)
+      move_cursor_to_line(target, current_byte_pointer_cursor)
     end
 
     private def rvim_sentence_forward(key, arg: 1)
@@ -5408,6 +5408,17 @@ module Rvim
       i
     end
 
+    # Go to the first non-blank of a line or, without 'startofline', keep the
+    # screen column, by default the one where the operator was started.
+    def move_cursor_to_line(line_index, column = @operator_column || 0)
+      @line_index = line_index.clamp(0, @buffer_of_lines.size - 1)
+      if @settings.get(:startofline)
+        move_to_first_nonblank
+      else
+        calculate_nearest_cursor(column)
+      end
+    end
+
     private def sol_byte_for(line_index)
       return 0 unless @settings.get(:startofline)
 
@@ -5751,6 +5762,7 @@ module Rvim
     end
 
     private def intercept_visual_key(key)
+      @operator_column = current_byte_pointer_cursor
       ch = key.char
       sym = key.method_symbol
       if ch == "\e"
@@ -5795,8 +5807,7 @@ module Rvim
         when 'g'
           # gg in visual: jump to top, extend selection.
           push_jump
-          @line_index = 0
-          @byte_pointer = sol_byte_for(0)
+          move_cursor_to_line(0, current_byte_pointer_cursor)
           return true
         when *CASE_OPERATORS.values
           apply_case_to_range(CASE_OPERATORS.key(ch), selection)
@@ -6697,9 +6708,10 @@ module Rvim
     private def vi_to_history_line(key, arg: nil)
       push_jump
       target = arg.is_a?(Integer) && arg > 0 ? arg - 1 : @buffer_of_lines.size - 1
+      column = current_byte_pointer_cursor
       @line_index = target.clamp(0, @buffer_of_lines.size - 1)
       snap_to_visible
-      @byte_pointer = sol_byte_for(@line_index)
+      move_cursor_to_line(@line_index, column)
     end
 
     private def skip_into_fold(direction)
@@ -6882,8 +6894,7 @@ module Rvim
           target = saved_arg.is_a?(Integer) && saved_arg > 0 ? saved_arg - 1 : 0
           target = target.clamp(0, [@buffer_of_lines.size - 1, 0].max)
           push_jump
-          @line_index = target
-          @byte_pointer = sol_byte_for(@line_index)
+          move_cursor_to_line(target, current_byte_pointer_cursor)
         when 'v', 'v'.ord
           reselect_last_visual
         when 't', 't'.ord

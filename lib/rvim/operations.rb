@@ -164,7 +164,7 @@ module Rvim
     def delete_lines(editor, sel)
       buffer = editor.buffer_of_lines
       buffer.slice!(sel.start_line, sel.end_line - sel.start_line + 1)
-      editor.move_cursor_to(sel.start_line, 0)
+      editor.move_cursor_to_line(sel.start_line) unless buffer.empty?
     end
 
     def delete_char(editor, sel)
@@ -305,8 +305,7 @@ module Rvim
         indent = expand ? ' ' * new_width : ("\t" * (new_width / ts)) + (' ' * (new_width % ts))
         editor.buffer_of_lines[i] = String.new(indent + line[lead.length..], encoding: editor.encoding)
       end
-      target = editor.buffer_of_lines[first].to_s
-      editor.move_cursor_to(first, target[/\A[ \t]*/].bytesize)
+      editor.move_cursor_to_line(first)
     end
 
     def ensure_buffer_nonempty(editor)
