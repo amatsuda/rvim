@@ -4622,7 +4622,9 @@ module Rvim
       elsif @visual_mode
         # A pending prefix (`"`, `f`, ...) gets its character first, so the
         # `a` in `"ap` or the `d` in `fd` isn't run as a visual command.
+        visual_size = selection_size
         if @waiting_proc.nil? && intercept_visual_key(key)
+          @last_visual_size = visual_size if @visual_mode.nil? && !VISUAL_END_KEYS.include?(charify(key.char))
           # Reline's input_key was bypassed, so push undo manually.
           push_undo_redo(true) if pre_buffer.changed?(@buffer_of_lines)
         else
@@ -5397,8 +5399,8 @@ module Rvim
     end
 
     # Commands that take a count themselves, so `3.` can run them once with
-    # that count. Others (visual changes) are replayed 3 times.
-    COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < > i a I A o O R gI gJ].freeze
+    # that count. Others are replayed 3 times.
+    COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < > i a I A o O R gI gJ v V].push("\x16").freeze
 
     OPERATOR_KEYS = %w[d c < >].freeze
 
@@ -5430,11 +5432,27 @@ module Rvim
       key.char == 'i' || key.char == 'a'
     end
 
+    # iw / aw with several characters already selected add the next word.
+    private def extend_visual_by_word(key, inclusive)
+      return false unless %w[w W].include?(charify(key.char)) && @visual_mode == :char
+      return false unless (@visual_anchor <=> [@line_index, @byte_pointer]).negative?
+
+      cursor = @byte_pointer
+      following = cursor + mbchar_size_forward(current_line, cursor)
+      return true if following >= current_line.bytesize
+
+      @byte_pointer = following
+      range = Rvim::TextObject.find(key.char, self, inclusive: inclusive)
+      @byte_pointer = range ? range.end_col : cursor
+      true
+    end
+
     private def consume_visual_text_object_key(key)
       inclusive = @rvim_visual_textobj_pending == :around
       @rvim_visual_textobj_pending = nil
 
       return if key.char == "\e"
+      return if extend_visual_by_word(key, inclusive)
 
       range = Rvim::TextObject.find(key.char, self, inclusive: inclusive)
       return unless range
@@ -5802,16 +5820,54 @@ module Rvim
       @visual_anchor = nil
     end
 
+    # Keys that leave visual mode without operating on the selection.
+    VISUAL_END_KEYS = ["\e", 'v', 'V', "\x16"].freeze
+
+    private def selection_size
+      sel = selection
+      last = @buffer_of_lines[sel.end_line] || ''
+      # The width is in characters: from the start of the selection or, when
+      # it is charwise and spans lines, from the start of its last line.
+      from = sel.charwise? && sel.start_line != sel.end_line ? 0 : sel.start_col
+      {
+        mode: sel.mode,
+        lines: sel.end_line - sel.start_line + 1,
+        width: last.byteslice(from, [sel.end_col - from, 0].max).to_s.length + 1,
+        to_eol: !current_line.empty? && @byte_pointer >= current_line.bytesize,
+      }
+    end
+
+    # `[count]v`: select [count] times the area of the last visual
+    # operation or, when there was none, [count] characters or lines.
+    private def enter_counted_visual(mode)
+      count = @vi_arg
+      return enter_visual(mode) unless count
+
+      size = @last_visual_size || { mode: mode, lines: 1, width: 1 }
+      enter_visual(size[:mode])
+      several_lines = size[:lines] > 1 && size[:mode] == :char
+      lines = size[:mode] == :char && !several_lines ? 1 : size[:lines] * count
+      width = several_lines ? size[:width] : size[:width] * count
+      from = several_lines ? 0 : @byte_pointer
+      @line_index = [@line_index + lines - 1, @buffer_of_lines.size - 1].min
+      return if size[:mode] == :line
+
+      line = @buffer_of_lines[@line_index]
+      from = [from, line.bytesize].min
+      chars = line.byteslice(from..).chars.first(width)
+      @byte_pointer = size[:to_eol] ? line.bytesize : from + (chars[0...-1] || []).sum(&:bytesize)
+    end
+
     private def rvim_visual_char(key)
-      enter_visual(:char)
+      enter_counted_visual(:char)
     end
 
     private def rvim_visual_line(key)
-      enter_visual(:line)
+      enter_counted_visual(:line)
     end
 
     private def rvim_visual_block(key)
-      enter_visual(:block)
+      enter_counted_visual(:block)
     end
 
     private def start_block_insert(sel, append:)
