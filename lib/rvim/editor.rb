@@ -4563,7 +4563,9 @@ module Rvim
         return if decision == :consumed
       end
 
-      pre_idle = idle_for_recording?
+      # A count or register typed so far belongs to the change being recorded.
+      prefixed = (@vi_arg || @pending_register) && @change_buffer_snapshot
+      pre_idle = idle_for_recording? && !prefixed
       pre_buffer = Rvim::BufferSnapshot.new(@buffer_of_lines)
       pre_mode = editing_mode_label
       # `.` itself isn't a change — it just replays the last one. If
@@ -5229,6 +5231,10 @@ module Rvim
 
       count = arg
       keys = @last_change_keys.dup
+      if @vi_arg && replace_recorded_count(keys, count)
+        @last_change_keys = keys.dup
+        count = 1
+      end
       @replaying = true
       @vi_arg = nil # don't double-apply the count to each replayed key
       count.times do
@@ -5236,6 +5242,22 @@ module Rvim
       end
     ensure
       @replaying = false
+    end
+
+    # Commands that take a count themselves, so `3.` can run them once with
+    # that count. Others (inserts, visual changes) are replayed 3 times.
+    COUNTED_CHANGES = %w[x X D C p P J ~ r s S d c < >].freeze
+
+    # A count given to `.` replaces the recorded one: turn `"a3x` into `"a2x`.
+    # Returns false, leaving keys alone, when the change takes no count.
+    private def replace_recorded_count(keys, count)
+      start = charify(keys.first.char) == '"' ? 2 : 0
+      command = start
+      command += 1 while keys[command] && charify(keys[command].char).match?(/\A\d\z/)
+      return false unless keys[command] && COUNTED_CHANGES.include?(charify(keys[command].char))
+
+      keys[start...command] = count.to_s.chars.map { |digit| synthesize_key(digit) }
+      true
     end
 
     private def operator_pending?
