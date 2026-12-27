@@ -14,8 +14,7 @@ module Rvim
       when :char
         editor.set_clipboard(extract_char(buffer, sel), :char, op: op)
       when :block
-        rows = []
-        sel.each_segment(buffer) { |li, s, e| rows << buffer[li].byteslice(s, e - s).to_s }
+        rows = buffer[sel.start_line..sel.end_line].map { |line| sel.block_row(line).text }
         editor.set_clipboard(rows, :block, op: op)
       end
 
@@ -32,7 +31,10 @@ module Rvim
       when :char
         delete_char(editor, sel)
       when :block
-        delete_block(editor, sel)
+        col = delete_block(editor, sel)
+        # In normal mode the cursor can't stay past the end of the line.
+        last_cell = Rvim::Selection.cells(buffer[sel.start_line], sel.tabstop).last
+        editor.move_cursor_to(sel.start_line, [col, last_cell&.byte.to_i].min)
       end
 
       ensure_buffer_nonempty(editor)
@@ -179,15 +181,20 @@ module Rvim
       editor.move_cursor_to(sel.start_line, sel.start_col)
     end
 
+    # What sticks out of the block of a partly covered character becomes
+    # spaces, so that the rest of the line keeps its columns.
     def delete_block(editor, sel)
       buffer = editor.buffer_of_lines
-      sel.each_segment(buffer) do |li, s, e|
+      col = nil
+      (sel.start_line..sel.end_line).each do |li|
         line = buffer[li]
-        head = line.byteslice(0, s) || +''
-        tail = line.byteslice(e, line.bytesize - e) || +''
-        buffer[li] = String.new(head + tail, encoding: line.encoding)
+        row = sel.block_row(line)
+        col ||= row.first + row.left_out
+        rest = line.byteslice(row.last, line.bytesize - row.last)
+        buffer[li] = String.new(line.byteslice(0, row.first) + ' ' * (row.left_out + row.right_out) + rest, encoding: line.encoding)
       end
-      editor.move_cursor_to(sel.start_line, sel.start_col)
+      editor.move_cursor_to(sel.start_line, col)
+      col
     end
 
     def toggle_case(editor, sel)
@@ -226,23 +233,36 @@ module Rvim
     # Replace each selected character. Enter breaks the lines of a block,
     # and is otherwise put in literally, like vim.
     def replace(editor, sel, char)
+      return replace_block(editor, sel, char) if sel.blockwise?
+
       buffer = editor.buffer_of_lines
-      break_lines = sel.blockwise? && ["\r", "\n"].include?(char)
-      segments = []
-      sel.each_segment(buffer) { |li, s, e| segments << [li, s, e] if e > s }
+      sel.each_segment(buffer) do |li, s, e|
+        line = buffer[li]
+        text = char * line.byteslice(s, e - s).length
+        buffer[li] = String.new(line.byteslice(0, s) + text + line.byteslice(e, line.bytesize - e), encoding: line.encoding)
+      end
+      editor.move_cursor_to(sel.start_line, sel.start_col)
+    end
+
+    # A block keeps its width, whatever the width of the characters.
+    def replace_block(editor, sel, char)
+      buffer = editor.buffer_of_lines
+      break_lines = ["\r", "\n"].include?(char)
+      char_width = break_lines ? 1 : [Reline::Unicode.calculate_width(char), 1].max
 
       # From the bottom, so that breaking a line doesn't move the others.
-      segments.reverse_each do |li, s, e|
+      sel.end_line.downto(sel.start_line) do |li|
         line = buffer[li]
-        # A block's columns may fall inside a multibyte character.
-        s -= 1 until line.byteslice(s, line.bytesize - s).valid_encoding?
-        e += 1 until line.byteslice(0, e).valid_encoding?
-        head = line.byteslice(0, s)
-        tail = line.byteslice(e, line.bytesize - e)
+        row = sel.block_row(line)
+        next if row.columns.zero?
+
+        head = line.byteslice(0, row.first) + ' ' * row.left_out
+        rest = line.byteslice(row.last, line.bytesize - row.last)
         if break_lines
-          buffer[li, 1] = [+head, +tail]
+          buffer[li, 1] = [head, rest]
         else
-          buffer[li] = String.new(head + char * line.byteslice(s, e - s).length + tail, encoding: line.encoding)
+          count, padding = row.columns.divmod(char_width)
+          buffer[li] = String.new(head + char * count + ' ' * (padding + row.right_out) + rest, encoding: line.encoding)
         end
       end
       editor.move_cursor_to(sel.start_line, break_lines ? 0 : sel.start_col)

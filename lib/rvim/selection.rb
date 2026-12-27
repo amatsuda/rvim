@@ -4,11 +4,46 @@ module Rvim
   class Selection
     attr_reader :mode, :start_line, :start_col, :end_line, :end_col
 
-    def self.from(mode, anchor, cursor, buffer_of_lines)
+    # Blockwise only: the first and last screen column, both inclusive.
+    # `end_vcol` is infinite when the block reaches to the end of each line.
+    attr_reader :start_vcol, :end_vcol, :tabstop
+
+    # A character and the screen columns it takes.
+    Cell = Struct.new(:byte, :text, :vcol, :width) do
+      def end_byte = byte + text.bytesize
+      def end_vcol = vcol + width - 1
+    end
+
+    # The part of one line that a block covers. `first...last` are the bytes
+    # of the characters it touches. A wide character or a tab may stick out
+    # of the block, by `left_out` / `right_out` columns, and `inner` are the
+    # bytes of the characters that don't. `columns` is the number of columns
+    # covered, and `text` what they contain, with spaces for the partly
+    # covered characters.
+    BlockRow = Struct.new(:first, :last, :left_out, :right_out, :inner, :columns, :text, keyword_init: true)
+
+    # A tab always takes 'tabstop' columns, as Screen draws it.
+    def self.cells(line, tabstop)
+      byte = vcol = 0
+      line.to_s.grapheme_clusters.map do |text|
+        width = text == "\t" ? tabstop : Reline::Unicode.calculate_width(text)
+        cell = Cell.new(byte, text, vcol, width)
+        byte += text.bytesize
+        vcol += width
+        cell
+      end
+    end
+
+    def self.width(line, tabstop)
+      cells(line, tabstop).sum(&:width)
+    end
+
+    def self.from(mode, anchor, cursor, buffer_of_lines, tabstop: 8, to_eol: false)
       al, ac = anchor
       cl, cc = cursor
       sel = allocate
       sel.send(:initialize_from, mode, al, ac, cl, cc, buffer_of_lines)
+      sel.send(:initialize_block, anchor, cursor, buffer_of_lines, tabstop, to_eol) if mode == :block
       sel
     end
 
@@ -58,11 +93,36 @@ module Rvim
           first = [first, line.bytesize].min
           yield li, first, last
         when :block
-          first = [@start_col, line.bytesize].min
-          last = [Rvim::Selection.end_of_char_at(line, @end_col), line.bytesize].min
-          yield li, first, last
+          inner = block_row(line).inner
+          yield li, inner.begin, inner.end
         end
       end
+    end
+
+    def block_row(line)
+      touched = Rvim::Selection.cells(line, @tabstop).select { |c| c.width.positive? && c.end_vcol >= @start_vcol && c.vcol <= @end_vcol }
+      if touched.empty?
+        eol = line.bytesize
+        return BlockRow.new(first: eol, last: eol, left_out: 0, right_out: 0, inner: eol...eol, columns: 0, text: +'')
+      end
+
+      head = touched.first
+      tail = touched.last
+      left_out = [@start_vcol - head.vcol, 0].max
+      right_out = [tail.end_vcol - @end_vcol, 0].max
+      columns = tail.end_vcol - right_out - (head.vcol + left_out) + 1
+      from = left_out.zero? ? head.byte : head.end_byte
+      to = right_out.zero? ? tail.end_byte : tail.byte
+      if from >= to # no character is completely inside
+        to = from
+        text = ' ' * columns
+      else
+        left = left_out.zero? ? '' : ' ' * (head.width - left_out)
+        right = right_out.zero? ? '' : ' ' * (tail.width - right_out)
+        text = left + line.byteslice(from, to - from) + right
+      end
+      BlockRow.new(first: head.byte, last: tail.end_byte, left_out: left_out, right_out: right_out,
+                   inner: from...to, columns: columns, text: text)
     end
 
     # Byte position one past the last byte of the character that starts at
@@ -78,6 +138,24 @@ module Rvim
     end
 
     private
+
+    def initialize_block(anchor, cursor, buffer_of_lines, tabstop, to_eol)
+      @tabstop = tabstop
+      corners = [anchor, cursor].map do |line, col|
+        cells = Rvim::Selection.cells(buffer_of_lines[line], tabstop)
+        cells.find { |c| col < c.end_byte } || past_end_cell(cells, col)
+      end
+      @start_vcol = corners.map(&:vcol).min
+      @end_vcol = to_eol ? Float::INFINITY : corners.map(&:end_vcol).max
+      # In bytes, the corners on the first and on the last line.
+      @start_col = block_row(buffer_of_lines[@start_line] || '').first
+      last_row = Rvim::Selection.cells(buffer_of_lines[@end_line], tabstop).reverse.find { |c| c.vcol <= @end_vcol }
+      @end_col = last_row ? last_row.byte : 0
+    end
+
+    def past_end_cell(cells, col)
+      Cell.new(col, '', cells.sum(&:width) + col - (cells.last&.end_byte || 0), 1)
+    end
 
     def initialize_from(mode, al, ac, cl, cc, buffer_of_lines)
       @mode = mode

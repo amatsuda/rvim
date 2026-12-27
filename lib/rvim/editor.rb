@@ -5517,7 +5517,31 @@ module Rvim
         @visual_anchor,
         [@line_index, @byte_pointer],
         @buffer_of_lines,
+        tabstop: tab_columns,
+        to_eol: @block_to_eol,
       )
+    end
+
+    private def tab_columns
+      ts = @settings.get(:tabstop).to_i
+      ts.positive? ? ts : 8
+    end
+
+    # Insert text at a screen column. A tab there is split into spaces, a
+    # wide character is moved to the right. Short lines are extended.
+    private def insert_at_column(line, vcol, text)
+      cells = Rvim::Selection.cells(line, tab_columns)
+      split = cells.find { |c| c.vcol < vcol && vcol <= c.end_vcol }
+      if split
+        rest = line.byteslice(split.byte, line.bytesize - split.byte)
+        rest = ' ' * (split.end_vcol + 1 - vcol) + rest[1..] if split.text == "\t"
+        head = line.byteslice(0, split.byte) + ' ' * (vcol - split.vcol)
+      else
+        at = cells.find { |c| c.vcol >= vcol }&.byte || line.bytesize
+        head = line.byteslice(0, at) + ' ' * [vcol - cells.sum(&:width), 0].max
+        rest = line.byteslice(at, line.bytesize - at)
+      end
+      String.new(head + text + rest, encoding: encoding)
     end
 
     # Returns true if the key was fully handled and update should not call super.
@@ -5529,12 +5553,32 @@ module Rvim
     private def extend_visual_cursor_past_eol_if(key)
       return unless @visual_mode == :char || @visual_mode == :block
 
-      ch = key.char
-      ch_str = ch.is_a?(Integer) ? ch.chr : ch.to_s
-      return unless ch_str == '$'
+      dollar = charify(key.char) == '$'
+      # `$` extends a block to the end of every line, until the cursor is
+      # moved horizontally.
+      @block_to_eol = dollar || (@block_to_eol && (@vi_arg || vertical_motion?(key))) if @visual_mode == :block
+      past_eol = @visual_mode == :block && past_short_line?(key)
+      return unless dollar || @block_to_eol || past_eol
 
       line = @buffer_of_lines[@line_index] || ''
       @byte_pointer = line.bytesize
+      @last_vertical_pos = [@line_index, @byte_pointer] if past_eol
+    end
+
+    # j or k went to a line that ends before the column they are keeping.
+    # Staying on its last character would widen a block to the left.
+    private def past_short_line?(key)
+      return false unless @want_column && Rvim::Selection.width(current_line, tab_columns) <= @want_column
+      return true if @last_vertical_pos == [@line_index, @byte_pointer]
+
+      # Already there, and the key was a digit or a motion that can't move
+      # further. Reline puts the cursor back on the last character.
+      stays = @vi_arg || charify(key.char) == 'l' || vertical_motion?(key)
+      stays && @last_vertical_pos == [@line_index, current_line.bytesize]
+    end
+
+    private def vertical_motion?(key)
+      %w[j k G].include?(charify(key.char)) || %i[ed_next_history ed_prev_history rvim_next_line rvim_prev_line].include?(key.method_symbol)
     end
 
     private def intercept_visual_key(key)
@@ -5611,6 +5655,7 @@ module Rvim
           al, ac = @visual_anchor
           move_cursor_to(al, ac)
           @visual_anchor = new_anchor
+          @block_to_eol = false
         end
         return true
       when 'y'
@@ -5640,6 +5685,7 @@ module Rvim
         sel = selection
         if sel
           Rvim::Operations.change(self, sel)
+          repeat_insert_on_block(sel, vcol: sel.start_vcol) if sel.blockwise?
           @modified = true
         end
         exit_visual
@@ -5814,12 +5860,14 @@ module Rvim
         exit_visual
       else
         @visual_mode = mode
+        @block_to_eol = false
         @visual_anchor ||= [@line_index, @byte_pointer]
       end
     end
 
     private def enter_visual(mode)
       @visual_mode = mode
+      @block_to_eol = false
       @visual_anchor = [@line_index, @byte_pointer]
     end
 
@@ -5829,8 +5877,10 @@ module Rvim
           mode: @visual_mode,
           anchor: @visual_anchor.dup,
           last_end: [@line_index, @byte_pointer],
+          to_eol: @block_to_eol,
         }
       end
+      @block_to_eol = false
       @visual_mode = nil
       @visual_anchor = nil
     end
@@ -5840,6 +5890,11 @@ module Rvim
 
     private def selection_size
       sel = selection
+      if sel.blockwise?
+        return { mode: :block, lines: sel.end_line - sel.start_line + 1, to_eol: @block_to_eol,
+                 width: @block_to_eol ? 1 : sel.end_vcol - sel.start_vcol + 1 }
+      end
+
       last = @buffer_of_lines[sel.end_line] || ''
       # The width is in characters: from the start of the selection or, when
       # it is charwise and spans lines, from the start of its last line.
@@ -5860,6 +5915,8 @@ module Rvim
 
       size = @last_visual_size || { mode: mode, lines: 1, width: 1 }
       enter_visual(size[:mode])
+      return extend_block(size, count) if size[:mode] == :block
+
       several_lines = size[:lines] > 1 && size[:mode] == :char
       lines = size[:mode] == :char && !several_lines ? 1 : size[:lines] * count
       width = several_lines ? size[:width] : size[:width] * count
@@ -5871,6 +5928,15 @@ module Rvim
       from = [from, line.bytesize].min
       chars = line.byteslice(from..).chars.first(width)
       @byte_pointer = size[:to_eol] ? line.bytesize : from + (chars[0...-1] || []).sum(&:bytesize)
+    end
+
+    private def extend_block(size, count)
+      left = Rvim::Selection.cells(current_line, tab_columns).find { |c| c.byte >= @byte_pointer }&.vcol.to_i
+      @line_index = [@line_index + size[:lines] * count - 1, @buffer_of_lines.size - 1].min
+      @block_to_eol = size[:to_eol]
+      right = left + size[:width] * count - 1
+      cell = Rvim::Selection.cells(current_line, tab_columns).reverse.find { |c| c.vcol <= right }
+      @byte_pointer = @block_to_eol ? current_line.bytesize : cell&.byte.to_i
     end
 
     private def rvim_visual_char(key)
@@ -5886,34 +5952,38 @@ module Rvim
     end
 
     private def start_block_insert(sel, append:)
-      start_line = sel.start_line
-      end_line = sel.end_line
-      # Pick the leftmost column for I, the rightmost+1 for A — matches vim.
-      cols = (start_line..end_line).map { |li| (@buffer_of_lines[li] || '').bytesize }
-      col = if append
-              # Use the right edge of the selection, clamped to each line's
-              # length when applied later.
-              [sel.start_col, sel.end_col].max + 1
-            else
-              [sel.start_col, sel.end_col].min
-            end
-
-      original_lines = (start_line..end_line).each_with_object({}) do |li, h|
-        h[li] = (@buffer_of_lines[li] || '').dup
+      line = @buffer_of_lines[sel.start_line]
+      row = sel.block_row(line)
+      if !append
+        vcol = sel.start_vcol
+        col = row.first
+      elsif @block_to_eol
+        col = line.bytesize
+      else
+        vcol = sel.end_vcol + 1
+        missing = vcol - Rvim::Selection.width(line, tab_columns)
+        @buffer_of_lines[sel.start_line] = String.new(line + ' ' * missing, encoding: encoding) if missing.positive?
+        col = missing.positive? ? line.bytesize + missing : row.last
       end
 
-      @block_insert_state = {
-        start_line: start_line,
-        end_line: end_line,
-        col: col,
-        append: append,
-        original_lines: original_lines,
-      }
-
       exit_visual
-      @line_index = start_line
-      @byte_pointer = [col, (@buffer_of_lines[start_line] || '').bytesize].min
+      move_cursor_to(sel.start_line, col)
       @config.editing_mode = :vi_insert
+      repeat_insert_on_block(sel, vcol: vcol, extend_lines: append)
+      @block_insert_state[:cursor] = [sel.start_line, sel.start_col]
+    end
+
+    # When the insert that starts at the cursor ends, repeat it on the other
+    # lines of the block: at screen column `vcol` or, if nil, at their end.
+    private def repeat_insert_on_block(sel, vcol:, extend_lines: false)
+      @block_insert_state = {
+        start_line: sel.start_line,
+        end_line: sel.end_line,
+        vcol: vcol,
+        extend_lines: extend_lines,
+        col: @byte_pointer,
+        original_size: current_line.bytesize,
+      }
     end
 
     private def finalize_block_insert
@@ -5922,23 +5992,21 @@ module Rvim
 
       @block_insert_state = nil
       first_line = @buffer_of_lines[state[:start_line]] || ''
-      original_first = state[:original_lines][state[:start_line]] || ''
-      delta = first_line.bytesize - original_first.bytesize
-      return if delta <= 0
+      size = first_line.bytesize - state[:original_size]
+      return if size <= 0
 
-      col = state[:col]
-      inserted = first_line.byteslice(col, delta)
-      return if inserted.nil? || inserted.empty?
+      inserted = first_line.byteslice(state[:col], size)
+      return if inserted.nil? || inserted.empty? || !inserted.valid_encoding?
 
       ((state[:start_line] + 1)..state[:end_line]).each do |li|
         line = @buffer_of_lines[li] || +''
-        # When append is true, the cursor was at end-of-line in the start line;
-        # for shorter lines, append at end-of-line; for longer lines, splice in.
-        target_col = [col, line.bytesize].min
-        head = line.byteslice(0, target_col).to_s
-        tail = line.byteslice(target_col, line.bytesize - target_col).to_s
-        @buffer_of_lines[li] = String.new(head + inserted + tail, encoding: encoding)
+        width = Rvim::Selection.width(line, tab_columns)
+        vcol = state[:vcol] || width
+        next if width < vcol && !state[:extend_lines] # doesn't reach the block
+
+        @buffer_of_lines[li] = insert_at_column(line, vcol, inserted)
       end
+      move_cursor_to(*state[:cursor]) if state[:cursor]
       sync_current_buffer_lines
       @modified = true
     end
@@ -7520,6 +7588,7 @@ module Rvim
 
       @visual_mode = @last_visual[:mode]
       @visual_anchor = @last_visual[:anchor].dup
+      @block_to_eol = @last_visual[:to_eol]
       le, lc = @last_visual[:last_end]
       move_cursor_to(le, lc)
     end
@@ -7886,14 +7955,12 @@ module Rvim
 
     private def repeated_register_text(entry, count)
       case entry.kind
-      when :block then Array(entry.text).map { |row| row.to_s * count }
+      when :block then block_rows(entry.text, count)
       when :line then ([entry.text.to_s] * count).join("\n")
       else entry.text.to_s * count
       end
     end
 
-    # `p` / `P` in visual mode: replace the selection with the register.
-    # `p` leaves the replaced text in the unnamed register, `P` drops it.
     # Visual `r`: replace every selected character with `char`.
     private def replace_selection(char)
       sel = selection
@@ -7912,6 +7979,8 @@ module Rvim
       end
     end
 
+    # `p` / `P` in visual mode: replace the selection with the register.
+    # `p` leaves the replaced text in the unnamed register, `P` drops it.
     private def paste_over_selection(keep_register:)
       sel = selection
       entry = read_register(@pending_register)
@@ -7926,11 +7995,15 @@ module Rvim
 
       @pending_register = '_' if keep_register
       # Deleting every line leaves one blank placeholder line behind.
+      if sel.blockwise?
+        row = sel.block_row(@buffer_of_lines[sel.start_line])
+        block_col = row.first + row.left_out
+      end
       placeholder = sel.linewise? && sel.start_line.zero? && sel.end_line >= @buffer_of_lines.size - 1
       Rvim::Operations.delete(self, sel)
 
       line = sel.start_line
-      col = [sel.start_col, (@buffer_of_lines[line] || '').bytesize].min
+      col = [block_col || sel.start_col, (@buffer_of_lines[line] || '').bytesize].min
       rows = repeated_register_text(entry, count)
       rows = register_rows(rows) unless entry.kind == :block
 
@@ -7947,14 +8020,13 @@ module Rvim
         end
       elsif entry.kind == :block
         @line_index = line
-        @byte_pointer = sel.start_col
+        @byte_pointer = col
         paste_block(rows, after: false)
       elsif sel.blockwise? && rows.size == 1
         (line..sel.end_line).each do |li|
-          next if @buffer_of_lines[li].bytesize < sel.start_col # row outside the block
+          next if Rvim::Selection.width(@buffer_of_lines[li], tab_columns) < sel.start_vcol # row outside the block
 
-          head, tail = split_line_at(li, sel.start_col)
-          @buffer_of_lines[li] = String.new(head + rows[0] + tail, encoding: encoding)
+          @buffer_of_lines[li] = insert_at_column(@buffer_of_lines[li], sel.start_vcol, rows[0])
         end
         move_cursor_to(line, col + [rows[0].bytesize - last_mbchar_size(rows[0]), 0].max)
       else
@@ -8063,23 +8135,31 @@ module Rvim
       paste_char_after(content)
     end
 
+    # The rows of a block, repeated side by side.
+    private def block_rows(text, count = 1)
+      rows = Array(text).map(&:to_s)
+      width = rows.map { |row| Rvim::Selection.width(row, tab_columns) }.max.to_i
+      rows.map { |row| (row + ' ' * (width - Rvim::Selection.width(row, tab_columns))) * (count - 1) + row }
+    end
+
     private def paste_block(content, after:)
       return unless content
 
-      base_line = @line_index
-      base_col = @byte_pointer + (after ? 1 : 0)
-      Array(content).each_with_index do |chunk, i|
-        target_line = base_line + i
-        @buffer_of_lines[target_line] ||= String.new('', encoding: encoding)
-        line = @buffer_of_lines[target_line]
-        col = [base_col, line.bytesize].min
-        head = line.byteslice(0, col) || +''
-        pad = col > line.bytesize ? ' ' * (col - line.bytesize) : ''
-        tail = line.byteslice(col, line.bytesize - col) || +''
-        @buffer_of_lines[target_line] = String.new(head + pad + chunk.to_s + tail, encoding: encoding)
+      cells = Rvim::Selection.cells(current_line, tab_columns)
+      cell = cells.find { |c| @byte_pointer < c.end_byte }
+      vcol = cell ? cell.vcol : cells.sum(&:width)
+      vcol += cell.width if cell && after
+      cursor = [@line_index, cell && after ? cell.end_byte : @byte_pointer]
+
+      rows = Array(content).map(&:to_s)
+      width = rows.map { |row| Rvim::Selection.width(row, tab_columns) }.max.to_i
+      rows.each_with_index do |row, i|
+        line = @buffer_of_lines[@line_index + i] || ''
+        # Keep the text after the block aligned.
+        row += ' ' * (width - Rvim::Selection.width(row, tab_columns)) if Rvim::Selection.width(line, tab_columns) > vcol
+        @buffer_of_lines[@line_index + i] = insert_at_column(line, vcol, row)
       end
-      @line_index = base_line
-      @byte_pointer = base_col
+      move_cursor_to(*cursor)
     end
 
     def pending_register

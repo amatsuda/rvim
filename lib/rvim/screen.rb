@@ -1696,9 +1696,8 @@ module Rvim
         splice_highlight(line, rendered_byte_offset(raw_line, first), rendered_byte_offset(raw_line, last), width)
       when :block
         if line_index.between?(sel.start_line, sel.end_line)
-          first = rendered_byte_offset(raw_line, sel.start_col)
-          last = rendered_byte_offset(raw_line, sel.end_col + 1)
-          splice_highlight(line, first, last, width)
+          row = sel.block_row(raw_line)
+          splice_highlight(line, rendered_byte_offset(raw_line, row.first), rendered_byte_offset(raw_line, row.last), width)
         else
           truncate(line, width)
         end
