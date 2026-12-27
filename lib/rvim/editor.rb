@@ -5761,6 +5761,13 @@ module Rvim
       %w[j k G].include?(charify(key.char)) || %i[ed_next_history ed_prev_history rvim_next_line rvim_prev_line].include?(key.method_symbol)
     end
 
+    # The count typed before a command in visual mode.
+    private def visual_count
+      count = [@vi_arg.to_i, 1].max
+      @vi_arg = nil
+      count
+    end
+
     private def intercept_visual_key(key)
       @operator_column = current_byte_pointer_cursor
       ch = key.char
@@ -5895,7 +5902,7 @@ module Rvim
       when '>'
         sel = selection
         if sel
-          Rvim::Operations.shift_right(self, sel)
+          Rvim::Operations.shift_right(self, sel, count: visual_count)
           @modified = true
         end
         exit_visual
@@ -5903,7 +5910,7 @@ module Rvim
       when '<'
         sel = selection
         if sel
-          Rvim::Operations.shift_left(self, sel)
+          Rvim::Operations.shift_left(self, sel, count: visual_count)
           @modified = true
         end
         exit_visual

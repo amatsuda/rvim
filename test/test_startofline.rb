@@ -42,4 +42,16 @@ class TestStartofline < Test::Unit::TestCase
     assert_edit 'abc|def|  ghi', 'Glgg', 'abc|def|  ghi', [0, 1], sol: false
     assert_edit 'ab|cd|ef', 'jl>k', '  ab|  cd|ef', [0, 1], sol: false
   end
+
+  def test_visual_shift_count
+    assert_edit 'ab|cd', 'Vj2>', '    ab|    cd', [0, 4]
+    assert_edit '    ab', 'V2<', 'ab', [0, 0]
+    assert_edit 'ab|cd', 'V2>j.', '    ab|    cd'
+    assert_edit 'abcd', 'V2>x', '    bcd'
+  end
+
+  def test_ex_shift_goes_to_the_last_line
+    assert_edit 'ab|cd|ef', ":1,2>\r", '  ab|  cd|ef', [1, 2]
+    assert_edit 'ab|cd', ":>\r", '  ab|cd', [0, 2], sol: false
+  end
 end

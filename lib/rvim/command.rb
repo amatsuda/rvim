@@ -2858,6 +2858,7 @@ module Rvim
         last = [first + count.to_i - 1, editor.buffer_of_lines.size - 1].min
       end
       Rvim::Operations.shift_range(editor, first, last, parsed.sub[:levels])
+      editor.move_cursor_to(last, editor.buffer_of_lines[last][/\A[ \t]*/].bytesize)
       editor.modified = true
     end
 
