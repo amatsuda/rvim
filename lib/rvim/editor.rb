@@ -326,6 +326,7 @@ module Rvim
       @config.add_default_key_binding_by_keymap(:vi_insert, [0x10], :rvim_complete_prev) # Ctrl-P
       @config.add_default_key_binding_by_keymap(:vi_insert, [0x0B], :rvim_digraph_start) # Ctrl-K
       @config.add_default_key_binding_by_keymap(:vi_insert, [0x09], :rvim_insert_tab)    # Tab
+      @config.add_default_key_binding_by_keymap(:vi_insert, [0x12], :rvim_insert_register) # Ctrl-R
       @config.add_default_key_binding_by_keymap(:vi_insert, [0x18], :rvim_completion_chain) # Ctrl-X
       @config.add_default_key_binding_by_keymap(:vi_insert, [0x0D], :rvim_insert_newline)   # Enter
       @config.add_default_key_binding_by_keymap(:vi_command, [?%.ord], :rvim_match_motion)
@@ -1227,6 +1228,68 @@ module Rvim
              else tab_columns
              end
       insert_at_cursor(' ' * (step - Rvim::Selection.width(before, tab_columns) % step))
+    end
+
+    # Ctrl-R {register} inserts the register as if it was typed, Ctrl-R
+    # Ctrl-O {register} without indenting it. Ctrl-R Ctrl-R is like Ctrl-R.
+    private def rvim_insert_register(key)
+      literal = false
+      choose = lambda do |k, _sym|
+        name = charify(k)
+        if ["\x12", "\x0F"].include?(name)
+          literal = name == "\x0F"
+          next
+        end
+
+        @waiting_proc = nil
+        skip_expression if name == '='
+        next unless name.match?(/\A[a-zA-Z0-9"+*%:]\z/)
+
+        entry = read_register(name == '*' ? '+' : name)
+        literal ? insert_register_literally(entry) : type_register(entry) if entry
+      end
+      @waiting_proc = choose
+    end
+
+    # Swallow the expression, so that it doesn't end up in the text.
+    private def skip_expression
+      @status_message = 'Expression register is not supported'
+      @waiting_proc = lambda do |k, _sym|
+        @waiting_proc = nil if ["\r", "\n", "\e"].include?(charify(k))
+        @status_message = 'Expression register is not supported'
+      end
+    end
+
+    private def type_register(entry)
+      text = register_text(entry)
+      text.each_char do |ch|
+        if ch == "\n"
+          rvim_insert_newline(nil)
+        elsif @replace_mode
+          replace_overwrite_at_cursor(ch)
+        else
+          insert_at_cursor(ch)
+          align_closing_brace(Reline::Key.new(ch, :ed_insert, false))
+        end
+      end
+    end
+
+    # Lines go above the current one.
+    private def insert_register_literally(entry)
+      @byte_pointer = 0 if entry.kind == :line
+      rows = register_text(entry).split("\n", -1)
+      rest = current_line.byteslice(@byte_pointer, current_line.bytesize - @byte_pointer)
+      rows[0] = current_line.byteslice(0, @byte_pointer) + rows[0].to_s
+      column = rows.last.bytesize
+      rows[-1] += rest
+      @buffer_of_lines[@line_index, 1] = rows.map { |row| String.new(row, encoding: encoding) }
+      move_cursor_to(@line_index + rows.size - 1, column)
+      @modified = true
+    end
+
+    private def register_text(entry)
+      text = ensure_utf8(entry.text.is_a?(Array) ? entry.text.join("\n") : entry.text.to_s)
+      entry.kind == :line ? "#{text}\n" : text
     end
 
     private def rvim_digraph_start(key, arg: 1)
@@ -4674,7 +4737,7 @@ module Rvim
         consume_text_object_key(key)
       elsif operator_pending? && text_object_prefix?(key)
         @rvim_text_object_pending = key.char == 'a' ? :around : :inner
-      elsif @replace_mode && editing_mode_label == :vi_insert && replace_mode_self_insert?(key)
+      elsif @replace_mode && @waiting_proc.nil? && editing_mode_label == :vi_insert && replace_mode_self_insert?(key)
         ch = key.char.is_a?(Integer) ? key.char.chr : key.char.to_s
         if ch == "\b" || ch == "\x7F" # Backspace / DEL
           replace_undo_at_cursor
@@ -4683,10 +4746,11 @@ module Rvim
         end
       else
         @status_message = nil
+        typed = @waiting_proc.nil? # and not e.g. the name of a register
         super
         @modified = true if pre_buffer.changed?(@buffer_of_lines)
-        maybe_expand_insert_abbreviation(key)
-        align_closing_brace(key) if pre_mode == :vi_insert
+        maybe_expand_insert_abbreviation(key) if typed
+        align_closing_brace(key) if typed && pre_mode == :vi_insert
       end
 
       sync_current_buffer_lines
