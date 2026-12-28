@@ -31,7 +31,11 @@ class TestOpenLineIndent < Test::Unit::TestCase
   def test_open_line_keeps_the_indent
     assert_edit '  a|z', "ob\e", '  a|  b|z', [1, 2]
     assert_edit '  a|z', "Ob\e", '  b|  a|z', [0, 2]
+    assert_edit "\ta|z", "ob\e", "\ta|        b|z"
+    @editor.settings.set(:expandtab, false)
     assert_edit "\ta|z", "ob\e", "\ta|\tb|z"
+    assert_edit '          a|z', "ob\e", "          a|\t  b|z"
+    @editor.settings.set(:expandtab, true)
     assert_edit '  a|z', "ob\eu", '  a|z'
   end
 

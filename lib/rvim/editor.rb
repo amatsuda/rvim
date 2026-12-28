@@ -1199,7 +1199,14 @@ module Rvim
       @modified = true
     end
 
+    # As wide as the indent of line, but made of tabs or, with 'expandtab',
+    # spaces.
     private def auto_indent_of(line)
+      blanks_between(0, Rvim::Selection.width(kept_indent_of(line), tab_columns))
+    end
+
+    # The indent that changing a whole line leaves.
+    private def kept_indent_of(line)
       return '' if @settings.get(:paste)
       return '' unless @settings.get(:autoindent) || @settings.get(:smartindent)
 
@@ -8722,7 +8729,7 @@ module Rvim
     # first, and start inserting there.
     def reopen_lines(start_line, count)
       cut_lines = @buffer_of_lines.slice!(start_line, count)
-      open_line_at(start_line, auto_indent_of(cut_lines.first || ''))
+      open_line_at(start_line, kept_indent_of(cut_lines.first || ''))
     end
 
     private def rvim_paste_after(key, arg: 1)
