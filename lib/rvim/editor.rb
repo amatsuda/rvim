@@ -1256,16 +1256,34 @@ module Rvim
       return insert_at_cursor("\t") unless @settings.get(:expandtab)
 
       before = current_line.byteslice(0, @byte_pointer)
+      step = soft_tab_width(before) || tab_columns
+      insert_at_cursor(' ' * (step - Rvim::Selection.width(before, tab_columns) % step))
+    end
+
+    private def soft_tab_width(before)
       shiftwidth = @settings.get(:shiftwidth).to_i
       shiftwidth = tab_columns unless shiftwidth.positive?
+      return shiftwidth if @settings.get(:smarttab) && before.match?(/\A[ \t]*\z/)
+
       softtabstop = @settings.get(:softtabstop).to_i
       softtabstop = shiftwidth if softtabstop.negative?
+      softtabstop if softtabstop.positive?
+    end
 
-      step = if @settings.get(:smarttab) && before.match?(/\A[ \t]*\z/) then shiftwidth
-             elsif softtabstop.positive? then softtabstop
-             else tab_columns
-             end
-      insert_at_cursor(' ' * (step - Rvim::Selection.width(before, tab_columns) % step))
+    # Backspace after blanks goes back to the previous such stop. A tab that
+    # was typed without 'expandtab' is removed as a whole.
+    private def vi_delete_prev_char(key)
+      before = current_line.byteslice(0, @byte_pointer)
+      step = soft_tab_width(before) if before.match?(/[ \t]\z/)
+      return super unless step && (before.end_with?(' ') || @settings.get(:expandtab))
+
+      column = (Rvim::Selection.width(before, tab_columns) - 1) / step * step
+      kept = before
+      kept = kept[0...-1] while kept.match?(/[ \t]\z/) && Rvim::Selection.width(kept, tab_columns) > column
+      kept += ' ' * [column - Rvim::Selection.width(kept, tab_columns), 0].max # out of a tab
+      after = current_line.byteslice(@byte_pointer..)
+      @buffer_of_lines[@line_index] = String.new(kept + after, encoding: encoding)
+      @byte_pointer = kept.bytesize
     end
 
     # Ctrl-R {register} inserts the register as if it was typed, Ctrl-R
