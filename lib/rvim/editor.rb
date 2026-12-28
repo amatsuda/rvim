@@ -578,8 +578,13 @@ module Rvim
 
     attr_reader :undo_timestamps
 
+    # An entry of the undo history is a state of the buffer and the cursor,
+    # followed by where the cursor was before the change that led to it.
     def push_undo_redo(modified)
+      entry = @undo_redo_history[@undo_redo_index]
+      before = modified ? @change_cursor || entry&.values_at(2, 1) : entry&.[](3)
       super
+      @undo_redo_history[@undo_redo_index][3] = before
       @undo_timestamps ||= []
       if modified
         # Reline replaces history past @undo_redo_index then pushes one.
@@ -598,6 +603,34 @@ module Rvim
 
     private def redo(_key, arg: 1)
       move_undo_redo(arg.clamp(1, [@undo_redo_history.size - 1 - @undo_redo_index, 1].max))
+    end
+
+    private def move_undo_redo(direction)
+      from = @undo_redo_index
+      super
+      return if @undo_redo_index == from
+
+      undone = @undo_redo_index < from
+      change = @undo_redo_history[undone ? @undo_redo_index + 1 : @undo_redo_index]
+      other = undone ? change : @undo_redo_history[@undo_redo_index - 1]
+      move_cursor_to_change(change[3], other.first)
+    end
+
+    # After undo and redo: back to where the change was made or, if the
+    # cursor was elsewhere, to the first line that changed.
+    private def move_cursor_to_change(cursor, other_lines)
+      first = 0
+      first += 1 while first < @buffer_of_lines.size && @buffer_of_lines[first] == other_lines[first]
+      same_below = 0
+      room = [@buffer_of_lines.size, other_lines.size].min - first
+      same_below += 1 while same_below < room && @buffer_of_lines[-1 - same_below] == other_lines[-1 - same_below]
+      after = @buffer_of_lines.size - same_below
+
+      if cursor && cursor[0].between?(first - 1, after) && cursor[0] < @buffer_of_lines.size
+        Rvim::Operations.keep_cursor_on_line(self, *cursor)
+      else
+        move_cursor_to_line(first, current_byte_pointer_cursor)
+      end
     end
 
     def travel_undo_seconds(delta)
@@ -4681,6 +4714,7 @@ module Rvim
         # `a` in `"ap` or the `d` in `fd` isn't run as a visual command.
         visual_size = selection_size
         visual_end = [@line_index, @byte_pointer]
+        @change_cursor = visual_start
         if @waiting_proc.nil? && intercept_visual_key(key)
           @vi_arg = nil if @visual_mode.nil? # not for the next command
           # Operators move the cursor before they leave visual mode.
@@ -4698,6 +4732,7 @@ module Rvim
           extend_visual_cursor_past_eol_if(key)
           note_wanted_column(key, pre_count) if typed
         end
+        @change_cursor = nil
       elsif @rvim_text_object_pending
         consume_text_object_key(key)
       elsif operator_pending? && text_object_prefix?(key)
@@ -5145,6 +5180,7 @@ module Rvim
         buffer: @current_buffer,
         entries: @undo_redo_history[0..@undo_redo_index],
         newest: @undo_redo_history.last,
+        cursor: @visual_mode ? visual_start : [@line_index, @byte_pointer],
       }
     end
 
@@ -5163,7 +5199,7 @@ module Rvim
 
         @undo_redo_history = entries
       else
-        @undo_redo_history = entries + [[@buffer_of_lines.dup, @byte_pointer, @line_index]]
+        @undo_redo_history = entries + [[@buffer_of_lines.dup, @byte_pointer, @line_index, base[:cursor]]]
         @undo_timestamps = (@undo_timestamps || []).first(entries.size)
         @undo_timestamps[entries.size] = Time.now
         @undo_redo_history.shift if @undo_redo_history.size > MAX_UNDO_REDO_HISTORY_SIZE
@@ -5709,6 +5745,14 @@ module Rvim
         to_eol: @visual_to_eol,
         line_break: true,
       )
+    end
+
+    # Where undo puts the cursor after a change to the selection.
+    private def visual_start
+      sel = selection
+      return [sel.start_line, sel.start_col] if sel.blockwise?
+
+      [@visual_anchor, [@line_index, @byte_pointer]].min
     end
 
     def tab_columns
