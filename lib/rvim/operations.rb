@@ -4,7 +4,10 @@ module Rvim
   module Operations
     module_function
 
+    # These fail, returning nil, when the register is read-only.
     def yank(editor, sel, op: :yank)
+      return unless editor.register_writable?
+
       buffer = editor.buffer_of_lines
 
       case sel.mode
@@ -19,10 +22,12 @@ module Rvim
       end
 
       editor.move_cursor_to(sel.start_line, sel.start_col)
+      true
     end
 
     def delete(editor, sel)
-      yank(editor, sel, op: :delete)
+      return unless yank(editor, sel, op: :delete)
+
       buffer = editor.buffer_of_lines
 
       case sel.mode
@@ -48,7 +53,11 @@ module Rvim
 
     def change(editor, sel)
       mode = sel.mode
-      yank(editor, sel, op: :change)
+      unless yank(editor, sel, op: :change)
+        editor.move_cursor_to(sel.start_line, sel.start_col)
+        editor.config.editing_mode = :vi_insert
+        return
+      end
 
       case mode
       when :line

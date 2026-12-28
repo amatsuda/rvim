@@ -1431,7 +1431,7 @@ module Rvim
     # Delete bytes start...stop of the current line into the register,
     # leaving the cursor at start.
     private def cut_within_line(start, stop)
-      return if start >= stop
+      return if start >= stop || !register_writable?
 
       line = @buffer_of_lines[@line_index]
       text = line.byteslice(start, stop - start)
@@ -1463,7 +1463,7 @@ module Rvim
         take += size
         remaining -= 1
       end
-      if take.positive?
+      if take.positive? && register_writable?
         deleted = line.byteslice(pos, take)
         write_register(deleted, :char, register: @pending_register) if deleted
         record_deleted_text(deleted, :char) if deleted
@@ -6189,6 +6189,15 @@ module Rvim
       @config
     end
 
+    # "% and ": can only be read. Commands that would write to them fail.
+    def register_writable?
+      return true unless %w[% :].include?(@pending_register)
+
+      @status_message = "E354: Invalid register name: #{@pending_register}"
+      consume_pending_register
+      false
+    end
+
     def write_register(text, kind, register: nil)
       name = register || '"'
       return if name == '_' # black hole
@@ -8569,6 +8578,8 @@ module Rvim
     end
 
     private def change_lines_linewise(count)
+      return unless register_writable?
+
       count = [count, @buffer_of_lines.size - @line_index].min
       set_clipboard(@buffer_of_lines[@line_index, count].join("\n"), :line, op: :change)
       reopen_lines(@line_index, count)
