@@ -1235,6 +1235,13 @@ module Rvim
           return
         end
       end
+
+      # Without a `{`, one level to the left of an indent that was inserted
+      # automatically.
+      return unless @auto_indent && @auto_indent[0] == @line_index && line.start_with?("#{@auto_indent[1]}}")
+
+      Rvim::Operations.shift_range(self, @line_index, @line_index, -1)
+      @byte_pointer = current_line.index('}') + 1
     end
 
     # An indent that was inserted automatically goes away again when

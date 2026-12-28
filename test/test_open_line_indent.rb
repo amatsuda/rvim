@@ -71,7 +71,9 @@ class TestOpenLineIndent < Test::Unit::TestCase
     assert_edit '  x {|    y { }|    a|z', "jjo}\e", '  x {|    y { }|    a|  }|z', [3, 2]
     assert_edit '  x {|z', "A\ra\r}\e", '  x {|    a|  }|z'
     assert_edit '  x {|z', "oa }\e", '  x {|    a }|z'
-    assert_edit '  a|z', "o}\e", '  a|  }|z'
+    assert_edit '  a|z', "o}\e", '  a|}|z', [1, 0]
+    assert_edit '    a|z', "A\r}\e", '    a|  }|z', [1, 2]
+    assert_edit '    a|z', "o  }\e", '    a|      }|z'
   end
 
   def test_changing_lines_keeps_the_indent
