@@ -1522,6 +1522,7 @@ module Rvim
     private def enter_pending_op(op, count)
       @operator_column = wanted_column
       @rvim_pending_op = op
+      @forced_kind = nil
       @rvim_pending_op_count = (count.is_a?(Integer) && count > 0) ? count : 1
     end
 
@@ -4122,6 +4123,8 @@ module Rvim
     # leaves the line break out otherwise.
     private def operate_right(op, count)
       from = [@line_index, @byte_pointer]
+      forced = take_forced_kind
+      count += 1 if forced == :char # inclusive
       line, byte = from
       last = nil
       count.times do
@@ -4138,7 +4141,9 @@ module Rvim
       end
       return unless last
 
-      if last[1] >= @buffer_of_lines[last[0]].bytesize && from[1] <= first_non_whitespace_col(current_line)
+      if forced == :line
+        apply_op_linewise(op, from[0], last[0], column: from[1])
+      elsif forced.nil? && last[1] >= @buffer_of_lines[last[0]].bytesize && from[1] <= first_non_whitespace_col(current_line)
         apply_op_linewise(op, from[0], last[0], column: from[1])
       else
         apply_op_to_range(op, from, last, kind: :char, inclusive: true, single_char_ok: true)
@@ -4147,6 +4152,7 @@ module Rvim
 
     private def operate_left(op, count)
       to = [@line_index, @byte_pointer]
+      forced = take_forced_kind
       count_line_breaks = %i[delete change].include?(op)
       count.times do
         if @byte_pointer.positive?
@@ -4159,6 +4165,8 @@ module Rvim
       end
       from = [@line_index, @byte_pointer]
       return if from == to
+      return apply_op_linewise(op, from[0], to[0], column: from[1]) if forced == :line
+      return run_operator_on_selection(op, Rvim::Selection.from(:char, from, to, @buffer_of_lines)) if forced == :char
 
       at_line_start = to[1].zero?
       if at_line_start && !count_line_breaks && from[1] <= first_non_whitespace_col(current_line)
@@ -4725,7 +4733,7 @@ module Rvim
           capture_special_marks(op_pre_buffer, op_pre_mode, op_undo_base)
           freeze_change_if_settled(op_pre_buffer) unless @replaying || dot_replay_key?(key)
           return
-        when :handed_off then return
+        when :handed_off, :kind_forced then return
         when :digit_count
           # Accumulate count for the motion (e.g. d3w). Forward the digit to
           # Reline's argument accumulator without consuming the pending op.
@@ -5807,6 +5815,7 @@ module Rvim
       end
 
       range = Rvim::TextObject.find(key.char, self, inclusive: inclusive, count: @text_object_count)
+      range = force_kind(range) if range
       if range
         before = @buffer_of_lines.map(&:dup)
         apply_pending_operator_to_range(range)
@@ -7694,6 +7703,38 @@ module Rvim
       false
     end
 
+    # :help forced-motion
+    FORCED_KINDS = { 'v' => :char, 'V' => :line, "\x16" => :block }.freeze
+
+    private def take_forced_kind
+      kind = @forced_kind
+      @forced_kind = nil
+      kind
+    end
+
+    # The characters before end_pos, including the line break in front of it
+    # when that is at the start of a line.
+    private def exclusive_selection(start_pos, end_pos)
+      return if (start_pos <=> end_pos) >= 0
+      return Rvim::Selection.from(:char, start_pos, predecessor_position(end_pos), @buffer_of_lines) if end_pos[1].positive?
+
+      line = end_pos[0] - 1
+      Rvim::Selection.from(:char, start_pos, [line, @buffer_of_lines[line].bytesize], @buffer_of_lines, line_break: true)
+    end
+
+    # The range of a text object after `dv`, `dV` or `d<C-v>`.
+    private def force_kind(range)
+      from = [range.start_line, range.start_col]
+      to = [range.end_line, range.end_col]
+      case take_forced_kind
+      when :line then Rvim::Selection.from(:line, from, to, @buffer_of_lines)
+      when :block then Rvim::Selection.from(:block, from, to, @buffer_of_lines, tabstop: tab_columns)
+      when :char
+        exclusive_selection(from, range.charwise? ? to : [to[0], 0])
+      else range
+      end
+    end
+
     # Returns one of :handled (op applied or canceled, do nothing more),
     # :handed_off (text-object path will finish), :dispatch_motion (caller
     # in update should call super, then apply_op_to_range).
@@ -7704,6 +7745,11 @@ module Rvim
       if ch_str == "\e"
         @rvim_pending_op = nil
         return :handled
+      end
+
+      if (kind = FORCED_KINDS[ch_str])
+        @forced_kind = kind
+        return :kind_forced
       end
 
       if pending_op_doubled_key?(ch_str)
@@ -7798,7 +7844,7 @@ module Rvim
     # Apply pending operator +op+ over the motion in +key+.
     private def run_operator_motion(op, key)
       ch = key.char.is_a?(Integer) ? key.char.chr : key.char.to_s
-      return if op == :change && (ch == 'w' || ch == 'W') && change_word(ch == 'W')
+      return if op == :change && (ch == 'w' || ch == 'W') && @forced_kind.nil? && change_word(ch == 'W')
 
       return operate_right(op, take_operator_count) if key.method_symbol == :rvim_char_right
       return operate_left(op, take_operator_count) if key.method_symbol == :rvim_char_left
@@ -7922,6 +7968,28 @@ module Rvim
     end
 
     private def apply_op_to_range(op, pre, post, kind:, inclusive: false, motion: nil, single_char_ok: false)
+      case (forced = take_forced_kind)
+      when :line
+        kind = :line
+      when :block
+        sel = Rvim::Selection.from(:block, pre, post, @buffer_of_lines, tabstop: tab_columns)
+        run_operator_on_selection(op, sel)
+        repeat_insert_on_block(sel, vcol: sel.start_vcol) if op == :change
+        return
+      when :char
+        start_pos, end_pos = [pre, post].sort
+        line = @buffer_of_lines[end_pos[0]]
+        if kind == :line || inclusive
+          end_pos = [end_pos[0], line.bytesize - last_mbchar_size(line)] if inclusive && end_pos[1] >= line.bytesize && !line.empty?
+          sel = exclusive_selection(start_pos, end_pos)
+          run_operator_on_selection(op, sel) if sel
+          return
+        end
+        inclusive = true
+        single_char_ok = !%w[b B ( ) { }].include?(motion) # these fail when they don't move
+      end
+      motion = nil if forced
+
       if pre == post && kind == :char && !single_char_ok
         # No motion happened (e.g. `dl` at end of line) — nothing to do.
         return
@@ -7963,7 +8031,7 @@ module Rvim
       return if end_pos.nil? || (start_pos <=> end_pos) > 0
 
       # :help d-special
-      if op == :delete && motion != '%' && start_pos[0] < end_pos[0]
+      if op == :delete && motion != '%' && forced.nil? && start_pos[0] < end_pos[0]
         before = @buffer_of_lines[start_pos[0]].byteslice(0, start_pos[1])
         rest = @buffer_of_lines[end_pos[0]]
         after = rest.byteslice(Rvim::Selection.end_of_char_at(rest, end_pos[1])..).to_s
