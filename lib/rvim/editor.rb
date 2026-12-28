@@ -6549,6 +6549,11 @@ module Rvim
       # appended literal "27" to the prompt buffer instead of cancelling.
       ch = ch.chr if ch.is_a?(Integer) && ch >= 0 && ch <= 255
 
+      if @prompt_register_pending
+        insert_register_in_prompt(ch.to_s)
+        return
+      end
+
       # If we entered a CSI-consume state during a paste burst, keep
       # eating bytes until the sequence terminator — even after the
       # paste has technically ended. The terminator byte of the closing
@@ -6607,6 +6612,18 @@ module Rvim
       end
 
       case ch
+      when "\x12" # Ctrl-R
+        clear_cmdline_completion
+        @prompt_register_pending = true
+        return
+      when "\x15" # Ctrl-U
+        clear_cmdline_completion
+        @prompt_buffer = +''
+        clear_history_cursor
+      when "\x17" # Ctrl-W
+        clear_cmdline_completion
+        @prompt_buffer = +@prompt_buffer.sub(/(?:#{Rvim::WordClass::WORD}|[[:punct:]]+|[^[:space:]]?)[[:space:]]*\z/, '')
+        clear_history_cursor
       when "\r", "\n"
         clear_cmdline_completion
         maybe_expand_cmdline_abbreviation(ch) if @prompt_mode == :ex
@@ -6631,6 +6648,25 @@ module Rvim
         @prompt_buffer << ch.to_s
         clear_history_cursor
       end
+      refresh_incremental_search
+    end
+
+    # Ctrl-R {register}, or Ctrl-W for the word and Ctrl-A for the WORD under
+    # the cursor.
+    private def insert_register_in_prompt(name)
+      return if ["\x12", "\x0F"].include?(name) # as in insert mode, and the same here
+
+      @prompt_register_pending = false
+      text =
+        case name
+        when "\x17" then word_and_start_at_cursor(or_next: true)&.first
+        when "\x01" then current_line.byteslice(0, @byte_pointer)[/\S*\z/] + current_line.byteslice(@byte_pointer..)[/\A\S*/]
+        when /\A[a-zA-Z0-9"+*%:-]\z/
+          entry = read_register(name == '*' ? '+' : name)
+          entry && register_text(entry).chomp.gsub("\n", "\r")
+        end
+      @prompt_buffer << text.to_s
+      clear_history_cursor
       refresh_incremental_search
     end
 
@@ -6817,6 +6853,7 @@ module Rvim
     end
 
     private def reset_prompt
+      @prompt_register_pending = false
       @filter_prompt = false
       @search_operator = nil
       @prompt_mode = nil
