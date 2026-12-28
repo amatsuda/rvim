@@ -16,8 +16,9 @@ module Rvim
       self.pointer = pointer
     end
 
+    # nil selects nothing.
     def pointer=(idx)
-      @pointer = idx.to_i.clamp(0, [@contents.size - 1, 0].max)
+      @pointer = idx ? idx.to_i.clamp(0, [@contents.size - 1, 0].max) : -1
       sync_scroll
     end
 

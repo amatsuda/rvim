@@ -1630,9 +1630,11 @@ module Rvim
       if @completion_active
         return if @completion_candidates.empty?
 
-        @completion_index = (@completion_index + delta) % @completion_candidates.size
-        replace_completion_with(@completion_candidates[@completion_index])
-        @completion_popup&.pointer = @completion_index
+        # After the last candidate comes the text that was typed.
+        @completion_index = (@completion_index + delta) % (@completion_candidates.size + 1)
+        candidate = @completion_candidates[@completion_index]
+        replace_completion_with(candidate || @completion_base)
+        @completion_popup&.pointer = candidate && @completion_index
         update_completion_status
         kick_off_completion_detail
       else
@@ -1649,7 +1651,8 @@ module Rvim
       line = @buffer_of_lines[@line_index] || ''
       base = Rvim::Completion.base_at(line, @byte_pointer)
 
-      keyword = Rvim::Completion.candidates(@buffer_of_lines, base, infercase: @settings.get(:infercase))
+      keyword = Rvim::Completion.candidates(@buffer_of_lines, base, infercase: @settings.get(:infercase),
+                                                                 cursor: [@line_index, @byte_pointer], backward: delta.negative?)
       lsp_cands = collect_lsp_completion_candidates(base)
 
       # Order: LSP candidates first (when present), then keyword
@@ -1837,6 +1840,8 @@ module Rvim
     end
 
     private def update_completion_status
+      return @status_message = 'Back at original' if @completion_index == @completion_candidates.size
+
       n = @completion_index + 1
       total = @completion_candidates.size
       @status_message = "match #{n} of #{total}: #{@completion_candidates[@completion_index]}"

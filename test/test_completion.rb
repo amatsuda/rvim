@@ -70,7 +70,7 @@ class TestCompletionDispatch < Test::Unit::TestCase
   def test_ctrl_n_replaces_partial_with_first_match
     buf('hello world hero help', 'he', line: 1, byte: 2)
     ctrl_n
-    # candidates filtered by 'he' from all lines: hello, help, hero (sorted)
+    # candidates filtered by 'he' from all lines: hello, hero, help
     assert_equal 'hello', @editor.buffer_of_lines[1]
     assert_equal 5, @editor.byte_pointer
     assert_equal true, @editor.completion_active
@@ -81,20 +81,29 @@ class TestCompletionDispatch < Test::Unit::TestCase
     ctrl_n
     assert_equal 'hello', @editor.buffer_of_lines[1]
     ctrl_n
-    assert_equal 'help', @editor.buffer_of_lines[1]
-    ctrl_n
     assert_equal 'hero', @editor.buffer_of_lines[1]
-    ctrl_n # wraps
+    ctrl_n
+    assert_equal 'help', @editor.buffer_of_lines[1]
+    ctrl_n # back at the typed text
+    assert_equal 'he', @editor.buffer_of_lines[1]
+    ctrl_n
     assert_equal 'hello', @editor.buffer_of_lines[1]
   end
 
   def test_ctrl_p_cycles_backward
     buf('hello hero help', 'he', line: 1, byte: 2)
     ctrl_p
-    # First Ctrl-P starts at last candidate (alphabetical: hello, help, hero)
-    assert_equal 'hero', @editor.buffer_of_lines[1]
-    ctrl_p
+    # The closest one before the cursor comes first
     assert_equal 'help', @editor.buffer_of_lines[1]
+    ctrl_p
+    assert_equal 'hero', @editor.buffer_of_lines[1]
+  end
+
+  def test_words_after_the_cursor_come_first
+    buf('hello', 'he help', 'hero', line: 1, byte: 2)
+    ctrl_n
+    assert_equal 'help help', @editor.buffer_of_lines[1]
+    assert_equal %w[help hero hello], @editor.completion_popup.contents
   end
 
   def test_ctrl_n_no_matches_sets_status
@@ -110,7 +119,7 @@ class TestCompletionDispatch < Test::Unit::TestCase
     ctrl_n
     assert_match(/match 1 of 3: hello/, @editor.status_message.to_s)
     ctrl_n
-    assert_match(/match 2 of 3: help/, @editor.status_message.to_s)
+    assert_match(/match 2 of 3: hero/, @editor.status_message.to_s)
   end
 
   def test_typing_other_char_cancels_completion
@@ -149,7 +158,7 @@ class TestCompletionDispatch < Test::Unit::TestCase
     buf('hello hero help', 'he', line: 1, byte: 2)
     ctrl_n
     refute_nil @editor.completion_popup
-    assert_equal %w[hello help hero], @editor.completion_popup.contents
+    assert_equal %w[hello hero help], @editor.completion_popup.contents
     assert_equal 0, @editor.completion_popup.pointer
   end
 

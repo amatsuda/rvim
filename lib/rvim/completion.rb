@@ -3,16 +3,15 @@
 module Rvim
   module Completion
     # Collect the unique words of all buffer lines, drop the bare base,
-    # filter to those starting with base, sort alphabetically. base = '' returns
-    # every distinct word.
-    def self.candidates(buffer_lines, base, infercase: false)
-      seen = {}
-      buffer_lines.each do |line|
-        line.to_s.scan(Rvim::WordClass::WORD) { |w| seen[w] = true }
-      end
+    # filter to those starting with base. base = '' returns every distinct
+    # word. They are sorted alphabetically or, with the [line, byte] of the
+    # cursor, by where they are: the next one after the cursor comes first,
+    # and the last one, with backward: true, is the closest before it.
+    def self.candidates(buffer_lines, base, infercase: false, cursor: nil, backward: false)
+      words = cursor ? words_around(buffer_lines, cursor) : buffer_lines.flat_map { |line| line.to_s.scan(Rvim::WordClass::WORD) }
+      words = backward ? words.reverse.uniq.reverse : words.uniq
       base = base.to_s
-      seen.delete(base)
-      words = seen.keys
+      words.delete(base)
 
       unless base.empty?
         if infercase
@@ -24,7 +23,25 @@ module Rvim
         end
       end
 
-      words.sort
+      cursor ? words : words.sort
+    end
+
+    # All words from the cursor to the end and on from the start, except for
+    # the one that the cursor is in or right behind.
+    def self.words_around(buffer_lines, cursor)
+      before = []
+      after = []
+      buffer_lines.each_with_index do |line, li|
+        line.to_s.scan(Rvim::WordClass::WORD) do |word|
+          start = $~.byteoffset(0).first
+          if ([li, start] <=> cursor) >= 0
+            after << word
+          elsif li != cursor[0] || start + word.bytesize < cursor[1]
+            before << word
+          end
+        end
+      end
+      after + before
     end
 
     def self.match_case_to_base(candidate, base)
