@@ -6,7 +6,9 @@ module Rvim
     # Returns [new_line_index, new_byte_pointer] or nil when at the buffer edge.
     # `splitter` is a callable: splitter.call(line_text, width) -> Array of
     # [byte_offset, segment_text].
-    def self.next_position(lines, line_index, byte_pointer, width, direction, splitter:)
+    # `want` is the display column to keep, by default the cursor's, counted
+    # from the start of the line that the cursor is on.
+    def self.next_position(lines, line_index, byte_pointer, width, direction, splitter:, want: nil)
       return nil if width.nil? || width <= 0
 
       cur_line = lines[line_index] || ''
@@ -18,6 +20,7 @@ module Rvim
       # so wrapping from "1234..." to "あいうえお" keeps the cursor's visual
       # column instead of dumping it mid-codepoint.
       desired_col = display_column_in(seg_text, byte_in_seg)
+      desired_col = [want - display_column_in(cur_line, seg_off), desired_col].max if want
 
       if direction == :down
         if cur_seg_idx + 1 < segments.size

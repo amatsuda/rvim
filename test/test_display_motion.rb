@@ -36,6 +36,15 @@ class TestDisplayMotionAlgo < Test::Unit::TestCase
     assert_equal [1, 2], step([long, 'B' * 5], 0, 22, 10, :down)
   end
 
+  def test_wanted_column
+    wanted = lambda do |lines, li, bp, want|
+      Rvim::DisplayMotion.next_position(lines, li, bp, 10, :down, splitter: method(:split_ascii), want: want)
+    end
+    assert_equal [1, 5], wanted.call(%w[a abcdefgh], 0, 0, 5)
+    assert_equal [1, 7], wanted.call(%w[a abcdefgh], 0, 0, Float::INFINITY)
+    assert_equal [1, 4], wanted.call(['A' * 12, 'abcdefgh'], 0, 11, 14)
+  end
+
   def test_up_within_same_wrapped_line
     long = 'A' * 30
     # From segment 1 byte 15 → segment 0 same line at offset 5

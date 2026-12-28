@@ -59,11 +59,12 @@ module Rvim
       @last_change_pos = nil
       @last_insert_pos = nil
       # Vim's "curswant": the column the user *wants* to be in for
-      # vertical motions. j/k preserve it across short-line clamps so
-      # `abcd` ↓ `ef` ↑ returns to `d`, not `b`. Reset on any
-      # horizontal motion. last_vertical_pos catches that — if the
-      # cursor moved since we last set it, the user did a horizontal.
+      # vertical motions, infinite after `$`. j/k preserve it across
+      # short-line clamps so `abcd` ↓ `ef` ↑ returns to `d`, not `b`.
+      # It holds only as long as the cursor and its line are as the last
+      # vertical motion left them, see wanted_column.
       @want_column = nil
+      @want_line = nil
       @last_vertical_pos = nil
       @last_yank_range = nil
       @jump_list = []
@@ -1474,7 +1475,7 @@ module Rvim
     end
 
     private def enter_pending_op(op, count)
-      @operator_column = current_byte_pointer_cursor
+      @operator_column = wanted_column
       @rvim_pending_op = op
       @rvim_pending_op_count = (count.is_a?(Integer) && count > 0) ? count : 1
     end
@@ -1925,7 +1926,7 @@ module Rvim
       explicit_count ||= arg if arg.is_a?(Integer) && arg > 1
       target = explicit_count ? (explicit_count - 1).clamp(0, last) : last
       push_jump
-      move_cursor_to_line(target, current_byte_pointer_cursor)
+      move_cursor_to_line(target, wanted_column)
     end
 
     private def rvim_sentence_forward(key, arg: 1)
@@ -4041,11 +4042,11 @@ module Rvim
     end
 
     private def rvim_arrow_up(key, arg: 1)
-      arg.times { move_cursor_vertical(-1) }
+      ed_prev_history(key, arg: arg)
     end
 
     private def rvim_arrow_down(key, arg: 1)
-      arg.times { move_cursor_vertical(+1) }
+      ed_next_history(key, arg: arg)
     end
 
     private def move_cursor_horizontal(delta)
@@ -4089,36 +4090,6 @@ module Rvim
       b = line.bytesize - 1
       b -= 1 while b > 0 && (line.getbyte(b) || 0).between?(0x80, 0xbf)
       b
-    end
-
-    private def move_cursor_vertical(delta)
-      target = @line_index + delta
-      return if target.negative? || target >= @buffer_of_lines.size
-
-      # If the cursor isn't at the position our last vertical move
-      # placed it, the user did a horizontal in between — snapshot a
-      # fresh want_column from where they are now.
-      if @last_vertical_pos != [@line_index, @byte_pointer]
-        @want_column = @byte_pointer
-      end
-
-      @line_index = target
-      target_line = @buffer_of_lines[@line_index] || ''
-      max = insert_mode_cursor? ? target_line.bytesize : [target_line.bytesize - 1, 0].max
-      pointer = (@want_column || @byte_pointer).clamp(0, max)
-      @byte_pointer = snap_byte_back_to_char_start(target_line, pointer)
-      @last_vertical_pos = [@line_index, @byte_pointer]
-    end
-
-    # Snap `byte` backward to the start of the multibyte char that
-    # contains it. Without this, want_column clamped to a byte index
-    # mid-`あ` lands on a UTF-8 continuation byte and downstream
-    # Reline width / regex code crashes with "invalid byte sequence".
-    private def snap_byte_back_to_char_start(line, byte)
-      return byte if byte <= 0 || byte >= line.bytesize
-
-      byte -= 1 while byte > 0 && (line.getbyte(byte) || 0).between?(0x80, 0xbf)
-      byte
     end
 
     private def insert_mode_cursor?
@@ -4721,9 +4692,11 @@ module Rvim
           # Reline's input_key was bypassed, so push undo manually.
           push_undo_redo(true) if pre_buffer.changed?(@buffer_of_lines)
         else
+          typed = @waiting_proc.nil?
           super
           @modified = true if pre_buffer.changed?(@buffer_of_lines)
           extend_visual_cursor_past_eol_if(key)
+          note_wanted_column(key, pre_count) if typed
         end
       elsif @rvim_text_object_pending
         consume_text_object_key(key)
@@ -4749,6 +4722,8 @@ module Rvim
         @modified = true if pre_buffer.changed?(@buffer_of_lines)
         align_closing_brace(key) if typed && pre_mode == :vi_insert
         track_insert_start(pre_cursor, pre_buffer) if pre_mode == :vi_insert
+        note_wanted_column(key, pre_count) if typed && pre_mode == :vi_command && @vi_waiting_operator.nil?
+        forget_wanted_column if pre_mode == :vi_insert && editing_mode_label == :vi_command
       end
 
       sync_current_buffer_lines
@@ -5436,8 +5411,10 @@ module Rvim
       @line_index = line_index.clamp(0, @buffer_of_lines.size - 1)
       if @settings.get(:startofline)
         move_to_first_nonblank
+        forget_wanted_column
       else
         calculate_nearest_cursor(column)
+        keep_wanted_column(column)
       end
     end
 
@@ -5785,7 +5762,7 @@ module Rvim
 
       line = @buffer_of_lines[@line_index] || ''
       @byte_pointer = line.bytesize
-      @last_vertical_pos = [@line_index, @byte_pointer] if past_eol
+      keep_wanted_column(@want_column) if past_eol
     end
 
     # `l` can't move further, and `"a` doesn't move.
@@ -5818,7 +5795,7 @@ module Rvim
     end
 
     private def intercept_visual_key(key)
-      @operator_column = current_byte_pointer_cursor
+      @operator_column = wanted_column
       ch = key.char
       sym = key.method_symbol
       if ch == "\e"
@@ -5863,7 +5840,7 @@ module Rvim
         when 'g'
           # gg in visual: jump to top, extend selection.
           push_jump
-          move_cursor_to_line(0, current_byte_pointer_cursor)
+          move_cursor_to_line(0, wanted_column)
           return true
         when *CASE_OPERATORS.values
           apply_case_to_range(CASE_OPERATORS.key(ch), selection)
@@ -6090,6 +6067,7 @@ module Rvim
     # updates numbered registers ("0 on yank, "1-"9 ring on delete/change).
     # Also records the last yank/change region for the '[' and ']' marks.
     def set_clipboard(content, kind, op: :yank)
+      forget_wanted_column
       write_register(content, kind, register: @pending_register)
       case (op unless @pending_register == '_')
       when :yank
@@ -6125,11 +6103,12 @@ module Rvim
 
     private def enter_visual(mode)
       @visual_mode = mode
-      @visual_to_eol = false
+      @visual_to_eol = mode == :block && wanted_column == Float::INFINITY # `$` was typed before
       @visual_anchor = [@line_index, @byte_pointer]
     end
 
     private def exit_visual
+      forget_wanted_column
       if @visual_mode && @visual_anchor
         @last_visual = {
           mode: @visual_mode,
@@ -6796,13 +6775,7 @@ module Rvim
       arg.times do
         break if @line_index <= 0
 
-        if @last_vertical_pos != [@line_index, @byte_pointer]
-          @want_column = current_byte_pointer_cursor
-        end
-        @line_index -= 1
-        skip_into_fold(:up)
-        calculate_nearest_cursor(@want_column)
-        @last_vertical_pos = [@line_index, @byte_pointer]
+        step_line(:up)
       end
     end
 
@@ -6810,20 +6783,50 @@ module Rvim
       arg.times do
         break if @line_index >= @buffer_of_lines.size - 1
 
-        if @last_vertical_pos != [@line_index, @byte_pointer]
-          @want_column = current_byte_pointer_cursor
-        end
-        @line_index += 1
-        skip_into_fold(:down)
-        calculate_nearest_cursor(@want_column)
-        @last_vertical_pos = [@line_index, @byte_pointer]
+        step_line(:down)
+      end
+    end
+
+    private def step_line(direction)
+      column = wanted_column
+      @line_index += direction == :down ? 1 : -1
+      skip_into_fold(direction)
+      calculate_nearest_cursor(column)
+      keep_wanted_column(column)
+    end
+
+    # The screen column that vertical motions go to.
+    private def wanted_column
+      wanted_column_kept? ? @want_column : current_byte_pointer_cursor
+    end
+
+    private def wanted_column_kept?
+      !@want_column.nil? && @last_vertical_pos == [@line_index, @byte_pointer] && @want_line == current_line
+    end
+
+    private def keep_wanted_column(column)
+      @want_column = column
+      @last_vertical_pos = [@line_index, @byte_pointer]
+      @want_line = current_line.dup
+    end
+
+    private def forget_wanted_column
+      @want_column = nil
+    end
+
+    # Motions to a column, even if the cursor is there already.
+    private def note_wanted_column(key, count)
+      case charify(key.char)
+      when '$' then keep_wanted_column(Float::INFINITY)
+      when '|' then keep_wanted_column([count.to_i, 1].max - 1)
+      when '0', '^', '_' then forget_wanted_column if @vi_arg.nil?
       end
     end
 
     private def vi_to_history_line(key, arg: nil)
       push_jump
       target = arg.is_a?(Integer) && arg > 0 ? arg - 1 : @buffer_of_lines.size - 1
-      column = current_byte_pointer_cursor
+      column = wanted_column
       @line_index = target.clamp(0, @buffer_of_lines.size - 1)
       snap_to_visible
       move_cursor_to_line(@line_index, column)
@@ -7009,7 +7012,7 @@ module Rvim
           target = saved_arg.is_a?(Integer) && saved_arg > 0 ? saved_arg - 1 : 0
           target = target.clamp(0, [@buffer_of_lines.size - 1, 0].max)
           push_jump
-          move_cursor_to_line(target, current_byte_pointer_cursor)
+          move_cursor_to_line(target, wanted_column)
         when 'v', 'v'.ord
           reselect_last_visual
         when 't', 't'.ord
@@ -7433,6 +7436,8 @@ module Rvim
       end
 
       width = @screen.content_width_for(@current_window)
+      column = wanted_column
+      column_in_row = column - display_row_start(width)
       target = Rvim::DisplayMotion.next_position(
         @screen.rendered_lines(@buffer_of_lines),
         @line_index,
@@ -7440,28 +7445,27 @@ module Rvim
         width,
         direction,
         splitter: ->(line, w) { @screen.split_segments_public(line, w) },
+        want: (column if wanted_column_kept?),
       )
       if target
         @line_index, rendered_byte = target
         calculate_nearest_cursor(@screen.rendered_column(current_line, rendered_byte))
+        keep_wanted_column(display_row_start(width) + column_in_row)
       else
         plain_line_step(direction)
       end
     end
 
+    # The screen column where the cursor's row of a wrapped line starts.
+    private def display_row_start(width)
+      line = @screen.rendered_lines(@buffer_of_lines)[@line_index]
+      rows = @screen.split_segments_public(line, width)
+      row = Rvim::DisplayMotion.locate_segment(rows, @screen.rendered_offset(current_line, @byte_pointer))
+      rows.empty? ? 0 : @screen.rendered_column(current_line, rows[row][0])
+    end
+
     private def plain_line_step(direction)
-      if direction == :down
-        return if @line_index >= @buffer_of_lines.size - 1
-
-        @line_index += 1
-      else
-        return if @line_index <= 0
-
-        @line_index -= 1
-      end
-      target = @buffer_of_lines[@line_index] || ''
-      @byte_pointer = @byte_pointer.clamp(0, [target.bytesize - 1, 0].max)
-      @byte_pointer = Rvim::DisplayMotion.snap_back_to_char_boundary(target, @byte_pointer)
+      direction == :down ? ed_next_history(nil) : ed_prev_history(nil)
     end
 
     INCLUSIVE_MOTION_CHARS = %w[$ e E f t %].freeze
