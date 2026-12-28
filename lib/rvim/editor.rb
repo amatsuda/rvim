@@ -4726,6 +4726,7 @@ module Rvim
         consume_text_object_key(key)
       elsif operator_pending? && text_object_prefix?(key)
         @rvim_text_object_pending = key.char == 'a' ? :around : :inner
+        @text_object_count = 1
       elsif @replace_mode && @waiting_proc.nil? && editing_mode_label == :vi_insert && replace_mode_self_insert?(key)
         ch = key.char.is_a?(Integer) ? key.char.chr : key.char.to_s
         if ch == "\b" || ch == "\x7F" # Backspace / DEL
@@ -5623,34 +5624,50 @@ module Rvim
       key.char == 'i' || key.char == 'a'
     end
 
-    # iw / aw with several characters already selected add the next word.
-    private def extend_visual_by_word(key, inclusive)
-      return false unless %w[w W].include?(charify(key.char)) && @visual_mode == :char
-      return false unless (@visual_anchor <=> [@line_index, @byte_pointer]).negative?
-
-      cursor = @byte_pointer
-      following = cursor + mbchar_size_forward(current_line, cursor)
-      return true if following >= current_line.bytesize
-
-      @byte_pointer = following
-      range = Rvim::TextObject.find(key.char, self, inclusive: inclusive)
-      @byte_pointer = range ? range.end_col : cursor
-      true
-    end
-
     private def consume_visual_text_object_key(key)
       inclusive = @rvim_visual_textobj_pending == :around
       @rvim_visual_textobj_pending = nil
-
+      count = @text_object_count
       return if key.char == "\e"
-      return if extend_visual_by_word(key, inclusive)
 
-      range = Rvim::TextObject.find(key.char, self, inclusive: inclusive)
+      cursor = [@line_index, @byte_pointer]
+      extending = (@visual_anchor <=> cursor).negative?
+      return if extending && extend_visual_by_text_object(key, inclusive, count)
+
+      range = Rvim::TextObject.find(key.char, self, inclusive: inclusive, count: count)
+      # A block that is selected already: take the one around it.
+      if extending && range && [range.start_line, range.start_col] == @visual_anchor && [range.end_line, range.end_col] == cursor
+        range = Rvim::TextObject.find(key.char, self, inclusive: inclusive, count: count + 1)
+      end
       return unless range
 
       @visual_anchor = [range.start_line, range.start_col]
       move_cursor_to(range.end_line, range.end_col)
       @visual_mode = range.linewise? ? :line : :char
+    end
+
+    # Words, or paragraphs, after several characters, or lines, are selected
+    # already: add the ones that follow.
+    private def extend_visual_by_text_object(key, inclusive, count)
+      cursor = [@line_index, @byte_pointer]
+      case charify(key.char)
+      when 'w', 'W'
+        return false unless @visual_mode == :char
+
+        following = move_by_characters(cursor, 1)
+      when 'p'
+        return false unless @visual_mode == :line && @visual_anchor[0] < @line_index
+
+        following = [[@line_index + 1, @buffer_of_lines.size - 1].min, 0]
+      else
+        return false
+      end
+      return true if following == cursor || following[0] == cursor[0] && @visual_mode == :line
+
+      move_cursor_to(*following)
+      range = Rvim::TextObject.find(key.char, self, inclusive: inclusive, count: count)
+      move_cursor_to(*(range ? [range.end_line, range.end_col] : cursor))
+      true
     end
 
     private def consume_text_object_key(key)
@@ -5664,7 +5681,7 @@ module Rvim
         return
       end
 
-      range = Rvim::TextObject.find(key.char, self, inclusive: inclusive)
+      range = Rvim::TextObject.find(key.char, self, inclusive: inclusive, count: @text_object_count)
       if range
         before = @buffer_of_lines.map(&:dup)
         apply_pending_operator_to_range(range)
@@ -5857,6 +5874,7 @@ module Rvim
         return true
       when 'i', 'a'
         @rvim_visual_textobj_pending = (ch == 'a' ? :around : :inner)
+        @text_object_count = visual_count
         return true
       when 'o'
         if @visual_anchor
@@ -7042,7 +7060,7 @@ module Rvim
       elsif @waiting_proc
         yield
       elsif op[:text_object]
-        range = Rvim::TextObject.find(ch, self, inclusive: op[:text_object] == :around)
+        range = Rvim::TextObject.find(ch, self, inclusive: op[:text_object] == :around, count: op[:count])
         @rvim_pending_filter_op = false
         start_filter_prompt(range.start_line, range.end_line) if range
         return
@@ -7054,6 +7072,7 @@ module Rvim
         yield
         return
       elsif ch == 'i' || ch == 'a'
+        op[:count] *= [@vi_arg.to_i, 1].max
         @vi_arg = nil
         op[:text_object] = ch == 'a' ? :around : :inner
         return
@@ -7494,6 +7513,7 @@ module Rvim
                                else @rvim_pending_op
                                end
         @rvim_text_object_pending = ch_str == 'a' ? :around : :inner
+        @text_object_count = take_operator_count
         @rvim_pending_op = nil
         return :handed_off
       end

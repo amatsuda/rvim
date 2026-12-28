@@ -4,19 +4,20 @@ module Rvim
   module TextObject
     module_function
 
-    def find(key, editor, inclusive:)
+    # nil when there aren't count objects.
+    def find(key, editor, inclusive:, count: 1)
       char = key.is_a?(Integer) ? key.chr : key.to_s
       case char
-      when 'w' then word(editor, inclusive: inclusive, big: false)
-      when 'W' then word(editor, inclusive: inclusive, big: true)
-      when '"', "'", '`' then quote(editor, char, inclusive: inclusive)
-      when '(', ')', 'b' then bracket(editor, '(', ')', inclusive: inclusive)
-      when '[', ']' then bracket(editor, '[', ']', inclusive: inclusive)
-      when '{', '}', 'B' then bracket(editor, '{', '}', inclusive: inclusive)
-      when '<', '>' then bracket(editor, '<', '>', inclusive: inclusive)
-      when 'p' then paragraph(editor, inclusive: inclusive)
-      when 's' then sentence(editor, inclusive: inclusive)
-      when 't' then tag(editor, inclusive: inclusive)
+      when 'w' then word(editor, inclusive: inclusive, count: count, big: false)
+      when 'W' then word(editor, inclusive: inclusive, count: count, big: true)
+      when '"', "'", '`' then quote(editor, char, inclusive: inclusive, count: count)
+      when '(', ')', 'b' then bracket(editor, '(', ')', inclusive: inclusive, count: count)
+      when '[', ']' then bracket(editor, '[', ']', inclusive: inclusive, count: count)
+      when '{', '}', 'B' then bracket(editor, '{', '}', inclusive: inclusive, count: count)
+      when '<', '>' then bracket(editor, '<', '>', inclusive: inclusive, count: count)
+      when 'p' then paragraph(editor, inclusive: inclusive, count: count)
+      when 's' then sentence(editor, inclusive: inclusive, count: count)
+      when 't' then tag(editor, inclusive: inclusive, count: count)
       end
     end
 
@@ -26,7 +27,7 @@ module Rvim
     # it / at: the innermost <tag>...</tag> pair around the cursor (may
     # span lines). `it` is the content between the tags, `at` includes
     # them. Self-closing and HTML void elements are ignored.
-    def tag(editor, inclusive:)
+    def tag(editor, inclusive:, count: 1)
       buffer = editor.buffer_of_lines
       text = buffer.join("\n")
       line_starts = [0]
@@ -50,7 +51,7 @@ module Rvim
           pairs << [ob, oe, b, e]
         end
       end
-      best = pairs.select { |ob, _, _, ce| ob <= cursor && cursor < ce }.min_by { |ob, _, _, ce| ce - ob }
+      best = pairs.select { |ob, _, _, ce| ob <= cursor && cursor < ce }.sort_by { |ob, _, _, ce| ce - ob }[count - 1]
       return nil unless best
 
       ob, oe, cb, ce = best
@@ -61,7 +62,7 @@ module Rvim
       Rvim::Selection.from(:char, to_pos.call(from), to_pos.call(to), buffer)
     end
 
-    def sentence(editor, inclusive:)
+    def sentence(editor, inclusive:, count: 1)
       buffer = editor.buffer_of_lines
       cur_line = editor.line_index
       cur_col = editor.byte_pointer
@@ -70,6 +71,21 @@ module Rvim
       start_pos = sentence_start(buffer, cur_line, cur_col)
       end_punct = sentence_end_punct(buffer, cur_line, cur_col)
       return nil unless start_pos && end_punct
+
+      # Blanks between sentences count too, but not for `as`.
+      (count - 1).times do
+        li, col = end_punct
+        gap = buffer[li].byteslice((col + 1)..).to_s[/\A\s+/]
+        if gap && !inclusive && !blank_at?(buffer[li], col)
+          end_punct = [li, col + gap.bytesize]
+          next
+        end
+
+        following = Rvim::TextMotion.advance_to_first_nonblank(buffer, li, col + 1)
+        return nil if (following <=> end_punct) <= 0
+
+        end_punct = sentence_end_punct(buffer, *following)
+      end
 
       if inclusive
         # Include trailing whitespace up to the next sentence start.
@@ -85,6 +101,10 @@ module Rvim
       end
 
       Rvim::Selection.from(:char, start_pos, end_pos, buffer)
+    end
+
+    def blank_at?(line, byte)
+      line.byteslice(byte, 1).b.match?(/\s/)
     end
 
     def sentence_start(buffer, line_index, byte_pointer)
@@ -130,40 +150,68 @@ module Rvim
       [last_line, [(buffer[last_line] || '').bytesize - 1, 0].max]
     end
 
-    def word(editor, inclusive:, big:)
+    # Blanks between words are objects of their own, but belong to the words
+    # for `aw`. Lines without text count as blanks.
+    def word(editor, inclusive:, big:, count: 1)
+      buffer = editor.buffer_of_lines
       line_index = editor.line_index
-      line = editor.buffer_of_lines[line_index] || ''
-      return nil if line.empty?
+      return nil if buffer[line_index].to_s.empty? && count == 1
 
-      classes = line.each_char.map { |ch| Rvim::WordClass.of(ch, big) }
-      last = classes.size - 1
-      pos = [line.byteslice(0, editor.byte_pointer).to_s.scrub('').length, last].min
-      cls = classes[pos]
-
-      first = pos
-      first -= 1 while first.positive? && classes[first - 1] == cls
-      stop = pos
-      stop += 1 while stop < last && classes[stop + 1] == cls
-
-      if inclusive
-        if cls == :space
-          # `aw` on whitespace: include the following word too
-          following = classes[stop + 1]
-          stop += 1 while stop < last && classes[stop + 1] == following
-        elsif classes[stop + 1] == :space
-          # `aw` on a word: include trailing whitespace, or leading if no trailing
-          stop += 1 while stop < last && classes[stop + 1] == :space
-        else
-          first -= 1 while first.positive? && classes[first - 1] == :space
-        end
+      cursor = editor.byte_pointer
+      runs = []
+      (line_index...buffer.size).each do |li|
+        add_word_runs(runs, li, buffer[li], big)
+        break if runs.size > count * 3 + buffer[line_index].size
       end
-
-      start_col = line[0, first].bytesize
-      end_col = line[0, stop].bytesize
-      Rvim::Selection.from(:char, [line_index, start_col], [line_index, end_col], editor.buffer_of_lines)
+      at = runs.rindex { |run| run[:from][0] == line_index && run[:from][1] <= cursor }
+      first, last = select_runs(runs, at, count, inclusive: inclusive)
+      Rvim::Selection.from(:char, first[:from], last[:to], buffer) if first
     end
 
-    def quote(editor, char, inclusive:)
+    def add_word_runs(runs, line_index, line, big)
+      if line.empty?
+        runs << { blank: true, from: [line_index, 0], to: [line_index, 0], group: line_index }
+        return
+      end
+
+      byte = 0
+      line.each_char.chunk_while { |a, b| Rvim::WordClass.of(a, big) == Rvim::WordClass.of(b, big) }.each do |chars|
+        size = chars.sum(&:bytesize)
+        runs << { blank: Rvim::WordClass.of(chars.first, big) == :space, group: line_index,
+                  from: [line_index, byte], to: [line_index, byte + size - chars.last.bytesize] }
+        byte += size
+      end
+    end
+
+    # The first and last of count runs, starting with runs[at]. With
+    # inclusive, text goes with the blanks after it or, when there are none
+    # after the last, with those before the first. Blanks go with the text
+    # after them. Runs of another group, i.e. line, aren't next to each other.
+    def select_runs(runs, at, count, inclusive:)
+      unless inclusive
+        last = at + count - 1
+        return last < runs.size ? [runs[at], runs[last]] : nil
+      end
+
+      i = at
+      starts_blank = runs[at][:blank]
+      trailing = false
+      count.times do |n|
+        i += 1 if runs[i] && runs[i][:blank] && (starts_blank || n.positive?)
+        return nil unless runs[i]
+
+        next_run = runs[i + 1]
+        trailing = !starts_blank && !next_run.nil? && next_run[:blank] && next_run[:group] == runs[i][:group]
+        i += trailing ? 2 : 1
+      end
+      before = runs[at - 1] if at.positive?
+      # The indent of a line isn't a part of its first word.
+      indent = before && before[:from].is_a?(Array) && before[:from][1].zero?
+      leading = !starts_blank && !trailing && before && before[:blank] && before[:group] == runs[at][:group] && !indent
+      [leading ? before : runs[at], runs[i - 1]]
+    end
+
+    def quote(editor, char, inclusive:, count: 1)
       line_index = editor.line_index
       line = editor.buffer_of_lines[line_index] || ''
       pos = editor.byte_pointer
@@ -191,7 +239,9 @@ module Rvim
         open_pos, close_pos = pair
       end
 
-      if inclusive
+      if count > 1 && !inclusive # with the quotes, but without blanks
+        Rvim::Selection.from(:char, [line_index, open_pos], [line_index, close_pos], editor.buffer_of_lines)
+      elsif inclusive
         # Extend by trailing whitespace, or leading if no trailing.
         end_pos = close_pos
         while end_pos < line.bytesize - 1 && line.byteslice(end_pos + 1, 1) == ' '
@@ -211,12 +261,16 @@ module Rvim
       end
     end
 
-    def bracket(editor, open_ch, close_ch, inclusive:)
+    def bracket(editor, open_ch, close_ch, inclusive:, count: 1)
       buffer = editor.buffer_of_lines
       cur_line = editor.line_index
       cur_col = editor.byte_pointer
 
       open_pos = find_unmatched_open(buffer, cur_line, cur_col, open_ch, close_ch)
+      (count - 1).times do
+        before = open_pos && prev_byte(buffer, *open_pos)
+        open_pos = before && find_unmatched_open(buffer, *before, open_ch, close_ch, from_close: true)
+      end
       return nil unless open_pos
 
       close_pos = find_matching_close(buffer, open_pos[0], open_pos[1], open_ch, close_ch)
@@ -241,7 +295,8 @@ module Rvim
       end
     end
 
-    def find_unmatched_open(buffer, line, col, open_ch, close_ch)
+    # A close at the given position itself doesn't count, unless from_close.
+    def find_unmatched_open(buffer, line, col, open_ch, close_ch, from_close: false)
       # Walk backward from cursor; treat a close as +1 nesting, an open as -1.
       # Stop when nesting reaches -1 (an unmatched open).
       depth = 0
@@ -253,7 +308,7 @@ module Rvim
         c = line_str.bytesize - 1 if c.nil? || c >= line_str.bytesize
         while c >= 0
           ch = line_str.byteslice(c, 1)
-          if ch == close_ch && !(l == line && c == col)
+          if ch == close_ch && (from_close || !(l == line && c == col))
             depth += 1
           elsif ch == open_ch
             return [l, c] if depth.zero?
@@ -309,31 +364,17 @@ module Rvim
       end
     end
 
-    def paragraph(editor, inclusive:)
+    def paragraph(editor, inclusive:, count: 1)
       buffer = editor.buffer_of_lines
-      cur = editor.line_index
-
-      blank = ->(li) { (buffer[li] || '').empty? }
-
-      # Find the contiguous run the cursor is in (paragraph or blank block).
-      start_line = cur
-      start_line -= 1 while start_line > 0 && blank.call(start_line - 1) == blank.call(cur)
-      end_line = cur
-      end_line += 1 while end_line < buffer.size - 1 && blank.call(end_line + 1) == blank.call(cur)
-
-      if inclusive
-        # Extend across the trailing blank/non-blank run; if at EOF, extend across leading instead.
-        if end_line < buffer.size - 1
-          j = end_line + 1
-          j += 1 while j < buffer.size - 1 && blank.call(j + 1) != blank.call(cur)
-          end_line = j
-        elsif start_line > 0
-          j = start_line - 1
-          j -= 1 while j > 0 && blank.call(j - 1) != blank.call(cur)
-          start_line = j
-        end
+      runs = buffer.each_index.chunk_while { |a, b| buffer[a].empty? == buffer[b].empty? }.map do |lines|
+        { blank: buffer[lines.first].empty?, from: lines.first, to: lines.last }
       end
+      at = runs.index { |run| editor.line_index <= run[:to] }
+      first, last = select_runs(runs, at, count, inclusive: inclusive)
+      return nil unless first
 
+      start_line = first[:from]
+      end_line = last[:to]
       Rvim::Selection.from(:line, [start_line, 0], [end_line, 0], buffer)
     end
   end
