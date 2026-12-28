@@ -1476,6 +1476,8 @@ module Rvim
 
     # `S` — substitute line: same as `cc`.
     private def rvim_substitute_line(key, arg: 1)
+      return if arg > 1 && @line_index == @buffer_of_lines.size - 1 # like `2cc`
+
       change_lines_linewise(arg)
       @modified = true
     end
@@ -1527,18 +1529,21 @@ module Rvim
     end
 
     def replace_chars_at_cursor(ch, count)
-      line = @buffer_of_lines[@line_index] || +''
-      pos = @byte_pointer
-      count.times do
-        break if pos >= line.bytesize
+      line = current_line
+      replaced = line.byteslice(@byte_pointer..).to_s.chars.first(count)
+      return if replaced.size < count
 
-        size = Reline::Unicode.get_next_mbchar_size(line, pos)
-        size = 1 if size <= 0
-        line = String.new(line.byteslice(0, pos).to_s + ch + line.byteslice(pos + size, line.bytesize - pos - size).to_s, encoding: encoding)
-        pos += ch.bytesize
+      stop = @byte_pointer + replaced.sum(&:bytesize)
+      if ch == "\r" || ch == "\n" # a single line break for all of them
+        head, tail = split_line_at(@line_index, stop)
+        @buffer_of_lines[@line_index] = String.new(head.byteslice(0, @byte_pointer), encoding: encoding)
+        insert_rows(@line_index + 1, [auto_indent_of(line) + tail])
+        @byte_pointer = auto_indent_of(line).bytesize
+      else
+        @buffer_of_lines[@line_index] =
+          String.new(line.byteslice(0, @byte_pointer) + ch * count + line.byteslice(stop..), encoding: encoding)
+        @byte_pointer += ch.bytesize * (count - 1)
       end
-      @buffer_of_lines[@line_index] = line
-      @byte_pointer = [pos - ch.bytesize, 0].max
       @modified = true
     end
 
@@ -7756,6 +7761,8 @@ module Rvim
         op = @rvim_pending_op
         count = take_operator_count
         @rvim_pending_op = nil
+        return :handled if count > 1 && @line_index == @buffer_of_lines.size - 1 # can't go down
+
         pre_buffer = @buffer_of_lines.map(&:dup)
         apply_op_linewise(op, @line_index, @line_index + count - 1, column: @byte_pointer)
         push_undo_redo(true) if pre_buffer != @buffer_of_lines
