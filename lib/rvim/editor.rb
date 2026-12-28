@@ -5877,8 +5877,11 @@ module Rvim
         end
         return true
       when 'y'
+        cursor = [@line_index, @byte_pointer]
         sel = selection
         Rvim::Operations.yank(self, sel) if sel
+        # Lines that were selected upwards: the cursor is at their start.
+        move_cursor_to(*cursor) if @visual_mode == :line && cursor[0] < @visual_anchor[0]
         exit_visual
         return true
       when 'd', 'x'
@@ -7514,7 +7517,7 @@ module Rvim
         count = take_operator_count
         @rvim_pending_op = nil
         pre_buffer = @buffer_of_lines.map(&:dup)
-        apply_op_linewise(op, @line_index, @line_index + count - 1)
+        apply_op_linewise(op, @line_index, @line_index + count - 1, column: @byte_pointer)
         push_undo_redo(true) if pre_buffer != @buffer_of_lines
         sync_current_buffer_lines
         return :handled
@@ -7665,7 +7668,7 @@ module Rvim
         @waiting_proc = nil
         second = k.is_a?(Integer) ? k.chr : k.to_s
         if first_ch == 'g' && second == CASE_OPERATORS[op] # gUgU is gUU
-          apply_op_linewise(op, @line_index, @line_index + @rvim_last_op_count - 1)
+          apply_op_linewise(op, @line_index, @line_index + @rvim_last_op_count - 1, column: @byte_pointer)
           next
         end
 
@@ -7742,7 +7745,7 @@ module Rvim
           # linewise when it started at or before the first non-blank.
           first_nonblank = @buffer_of_lines[start_pos[0]].to_s[/\A\s*/].bytesize
           if start_pos[1] <= first_nonblank
-            apply_op_linewise(op, start_pos[0], end_pos[0] - 1)
+            apply_op_linewise(op, start_pos[0], end_pos[0] - 1, column: start_pos[1])
             return
           end
           prev = @buffer_of_lines[end_pos[0] - 1].to_s
@@ -7751,7 +7754,7 @@ module Rvim
       end
 
       if kind == :line
-        apply_op_linewise(op, start_pos[0], end_pos[0])
+        apply_op_linewise(op, start_pos[0], end_pos[0], column: (pre[0] == post[0] ? pre : start_pos)[1])
         return
       end
 
@@ -7768,13 +7771,15 @@ module Rvim
       run_operator_on_selection(op, sel)
     end
 
-    private def apply_op_linewise(op, start_line, end_line)
+    # A yank leaves the cursor in the column (in bytes) where the range starts.
+    private def apply_op_linewise(op, start_line, end_line, column: 0)
       start_line = [start_line, 0].max
       end_line = [end_line, @buffer_of_lines.size - 1].min
       return if start_line > end_line
 
       sel = Rvim::Selection.from(:line, [start_line, 0], [end_line, 0], @buffer_of_lines)
       run_operator_on_selection(op, sel)
+      move_cursor_to(start_line, column) if op == :yank
     end
 
     private def run_operator_on_selection(op, sel)
