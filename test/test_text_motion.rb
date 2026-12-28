@@ -22,8 +22,8 @@ class TestSentenceMotion < Test::Unit::TestCase
   def test_next_sentence_crosses_line
     buf = ['Para one.', '', 'Para two.']
     li, bp = next_(buf, 0, 0)
-    # Period at end of line 0, no following content on line 0 → next non-blank at line 2
-    assert_equal 2, li
+    # An empty line is a sentence of its own.
+    assert_equal 1, li
     assert_equal 0, bp
   end
 

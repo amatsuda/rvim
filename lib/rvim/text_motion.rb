@@ -2,46 +2,53 @@
 
 module Rvim
   module TextMotion
-    SENTENCE_END = /[.!?]/.freeze
+    SENTENCE_END = /[.!?][)\]"']*(?=\s|\z)/
 
-    # Returns [line, byte] of the next sentence start. EOF clamps to end of
-    # last line. Returns nil only for an empty buffer.
+    # Returns [line, byte] of the next sentence start or, when there is none,
+    # of the last character. Returns nil only for an empty buffer.
     def self.next_sentence(buffer, line_index, byte_pointer)
       return nil if buffer.empty?
 
-      li = line_index
-      bp = byte_pointer
-      while li < buffer.size
-        line = buffer[li] || ''
-        # Find next sentence-end punctuation strictly after bp.
-        i = bp
-        while i < line.bytesize
-          c = line.byteslice(i, 1).b
-          if c =~ SENTENCE_END
-            j = i + 1
-            j += 1 while j < line.bytesize && line.byteslice(j, 1).b =~ /\s/
-            if j < line.bytesize
-              return [li, j]
-            else
-              # Skip to next non-blank line/byte.
-              ni = li + 1
-              while ni < buffer.size
-                nl = buffer[ni] || ''
-                k = 0
-                k += 1 while k < nl.bytesize && nl.byteslice(k, 1).b =~ /\s/
-                return [ni, k] if k < nl.bytesize
-
-                ni += 1
-              end
-              return last_character(buffer)
-            end
-          end
-          i += 1
-        end
-        li += 1
-        bp = 0
+      each_sentence_start(buffer, paragraph_start(buffer, line_index)) do |start|
+        return start if (start <=> [line_index, byte_pointer]).positive?
       end
       last_character(buffer)
+    end
+
+    # Yields [line, byte] of the sentence starts from a line on, which has to
+    # be the first one or the start of a paragraph. An empty line, too, is a
+    # sentence, and several in a row are a single one.
+    def self.each_sentence_start(buffer, from)
+      yield [0, 0] if from.zero?
+      pending = from.positive? || buffer[0].empty? # a sentence starts with the next text
+      (from...buffer.size).each do |li|
+        line = buffer[li]
+        if line.empty?
+          yield [li, 0] if li.positive? && (li == from || !buffer[li - 1].empty?)
+          pending = true
+          next
+        end
+
+        line = line.b unless line.valid_encoding?
+        at = 0
+        loop do
+          if pending
+            at = line.index(/\S/, at)
+            break unless at
+
+            yield [li, line[0...at].bytesize]
+          end
+          pending = line.match?(SENTENCE_END, at)
+          break unless pending
+
+          at = line.match(SENTENCE_END, at).end(0)
+        end
+      end
+    end
+
+    def self.paragraph_start(buffer, line_index)
+      line_index -= 1 while line_index.positive? && !(buffer[line_index - 1].empty? && !buffer[line_index].empty?)
+      line_index
     end
 
     def self.last_character(buffer)
@@ -53,33 +60,24 @@ module Rvim
       prev_sentence(buffer, line_index, byte_pointer + 1) == [line_index, byte_pointer]
     end
 
+    # The start of the buffer when there is no sentence before.
     def self.prev_sentence(buffer, line_index, byte_pointer)
       return nil if buffer.empty?
 
-      # Walk backward; find the previous sentence-end punctuation strictly
-      # before the cursor. The sentence-start we want is the first non-blank
-      # AFTER that punctuation, if that is before the cursor too. If no punctuation found, jump to (0, first
-      # non-blank).
-      li = line_index
-      bp = byte_pointer - 1
-      while li >= 0
-        line = buffer[li] || ''
-        bp = line.bytesize - 1 if bp >= line.bytesize
-        while bp >= 0
-          c = line.byteslice(bp, 1).b
-          if c =~ SENTENCE_END
-            # Sentence start = first non-blank after this punctuation.
-            start = advance_to_first_nonblank(buffer, li, bp + 1)
-            return start if (start <=> [li, bp]).positive? && (start <=> [line_index, byte_pointer]).negative?
-          end
-          bp -= 1
-        end
-        li -= 1
-        bp = li >= 0 ? (buffer[li] || '').bytesize - 1 : -1
-      end
+      from = line_index
+      loop do
+        from = paragraph_start(buffer, from)
+        found = nil
+        each_sentence_start(buffer, from) do |start|
+          break unless (start <=> [line_index, byte_pointer]).negative?
 
-      # No prior sentence — jump to first non-blank in buffer.
-      advance_to_first_nonblank(buffer, 0, 0)
+          found = start
+        end
+        return found if found
+        return [0, 0] if from.zero?
+
+        from -= 1
+      end
     end
 
     def self.advance_to_first_nonblank(buffer, line_index, byte_pointer)

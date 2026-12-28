@@ -8082,7 +8082,8 @@ module Rvim
             return
           end
           prev = @buffer_of_lines[end_pos[0] - 1].to_s
-          end_pos = [end_pos[0] - 1, prev.bytesize]
+          end_pos = [end_pos[0] - 1, prev.empty? ? 0 : prev.bytesize - last_mbchar_size(prev)]
+          inclusive = true
         end
       end
 
