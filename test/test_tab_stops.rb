@@ -77,6 +77,6 @@ class TestTabStops < Test::Unit::TestCase
     assert_equal [0, 3], type('gk')
     # Drawn as "a   bcdefg" and "hijk"
     open_lines("a\tbcdefghijk", 'x')
-    assert_equal [0, 9], type('lgj')
+    assert_equal [0, 11], type('lgj') # from the last column of the tab
   end
 end

@@ -7798,7 +7798,7 @@ module Rvim
         width,
         direction,
         splitter: ->(line, w) { @screen.split_segments_public(line, w) },
-        want: (column if wanted_column_kept?),
+        want: column,
       )
       if target
         @line_index, rendered_byte = target
