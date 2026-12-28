@@ -26,6 +26,12 @@ class TestVisualRepeatNearEnd < Test::Unit::TestCase
     assert_edit 'ab|cd|ef|gh', 'Vj>G.', '  ab|  cd|ef|gh'
   end
 
+  def test_too_few_lines_for_a_count
+    assert_edit 'a|b|c|d', 'Vjd3.', 'c|d'
+    assert_edit 'a|b|c|d|e|f|g|h|i', 'Vjd2.', 'h|i'
+    assert_edit 'a|b|c|d|e|f|g|h|i|j', 'Vjd2..', 'h|i|j'
+  end
+
   def test_enough_lines
     assert_edit 'ab|cd|ef|gh', 'Vjd.', ''
     assert_edit 'ab|cd|ef', 'vd.', '|cd|ef'

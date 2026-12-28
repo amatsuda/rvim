@@ -5771,20 +5771,31 @@ module Rvim
 
     private def rvim_dot(key, arg: 1)
       return if @last_change_keys.empty?
-      # A change of selected lines needs as many lines again.
-      return if @last_change_visual_lines && !@vi_arg && @line_index + @last_change_visual_lines > @buffer_of_lines.size
-
       count = arg
       keys = @last_change_keys.dup
       if @vi_arg && replace_recorded_count(keys, count)
         @last_change_keys = keys.dup
         count = 1
       end
+      return @vi_arg = nil unless enough_lines_to_repeat?(keys)
+
       @replaying = true
       @vi_arg = nil # don't double-apply the count to each replayed key
       as_one_undo_step { count.times { keys.each { |k| update(k) } } }
     ensure
       @replaying = false
+    end
+
+    # A change of selected lines needs as many lines again. With a count, as
+    # in `2Vd`, that is a multiple of the last selection.
+    private def enough_lines_to_repeat?(keys)
+      return true unless @last_change_visual_lines
+
+      count = keys.map { |k| charify(k.char) }.take_while { |ch| ch.match?(/\d/) }.join.to_i
+      size = @last_visual_size
+      within_line = size[:mode] == :char && size[:lines] == 1 # so the count is one of characters
+      lines = count.zero? || within_line ? @last_change_visual_lines : size[:lines] * count
+      @line_index + lines <= @buffer_of_lines.size
     end
 
     # Commands that take a count themselves, so `3.` can run them once with
