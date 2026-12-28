@@ -1174,6 +1174,12 @@ module Rvim
       end
     end
 
+    # A step in the current buffer: the one that :bufdo etc. are run in only
+    # records the changes of the buffer that it started from.
+    def self.execute_as_undo_step(editor, cmd)
+      editor.send(:command_undo_step) { execute(editor, parse(cmd)) }
+    end
+
     def self.execute_bufdo(editor, parsed)
       cmd = parsed.arg.to_s
       return if cmd.empty?
@@ -1184,7 +1190,7 @@ module Rvim
         next unless buf
 
         editor.swap_to_buffer(buf)
-        execute(editor, parse(cmd))
+        execute_as_undo_step(editor, cmd)
       end
       editor.swap_to_buffer(saved) if saved && editor.buffers.values.include?(saved)
     end
@@ -1196,7 +1202,7 @@ module Rvim
       saved_idx = editor.current_tab_index
       editor.tabs.size.times do |i|
         editor.swap_to_tab(i)
-        execute(editor, parse(cmd))
+        execute_as_undo_step(editor, cmd)
       end
       editor.swap_to_tab(saved_idx) if saved_idx && saved_idx < editor.tabs.size
     end
@@ -1208,7 +1214,7 @@ module Rvim
       saved = editor.current_window
       editor.windows.dup.each do |win|
         editor.send(:activate_window, win)
-        execute(editor, parse(cmd))
+        execute_as_undo_step(editor, cmd)
       end
       editor.send(:activate_window, saved) if saved && editor.windows.include?(saved)
     end
@@ -1219,7 +1225,7 @@ module Rvim
 
       editor.arg_list.each do |path|
         editor.open(path)
-        execute(editor, parse(cmd))
+        execute_as_undo_step(editor, cmd)
       end
     end
 
