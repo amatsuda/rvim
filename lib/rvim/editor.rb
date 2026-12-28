@@ -1560,6 +1560,8 @@ module Rvim
       replaced = line.byteslice(@byte_pointer..).to_s.chars.first(count)
       return if replaced.size < count
 
+      @change_ran = true
+
       stop = @byte_pointer + replaced.sum(&:bytesize)
       if ch == "\r" || ch == "\n" # a single line break for all of them
         head, tail = split_line_at(@line_index, stop)
@@ -5216,6 +5218,7 @@ module Rvim
       end
       cur_mode = editing_mode_label
       if pre_mode == :vi_insert && cur_mode == :vi_command
+        @change_ran = true
         @last_insert_pos = [@line_index, @byte_pointer]
         finalize_block_insert
         drop_untouched_auto_indent
@@ -5486,6 +5489,7 @@ module Rvim
       if was_idle
         @change_keys = [key]
         @change_visual_lines = nil
+        @change_ran = false
         @change_buffer_snapshot = snapshot || Rvim::BufferSnapshot.new(@buffer_of_lines)
       else
         @change_keys << key
@@ -5495,7 +5499,8 @@ module Rvim
     private def freeze_change_if_settled(_pre_buffer)
       return unless idle_for_recording?
       return if @change_buffer_snapshot.nil?
-      return unless @change_buffer_snapshot.changed?(@buffer_of_lines)
+      # `rb` on a "b" can be repeated, too.
+      return unless @change_ran || @change_buffer_snapshot.changed?(@buffer_of_lines)
 
       @last_change_keys = @change_keys.dup
       @last_change_visual_lines = @change_visual_lines
@@ -8146,6 +8151,7 @@ module Rvim
 
     private def run_operator_on_selection(op, sel, motion: nil)
       @delete_motion = motion
+      @change_ran = true unless op == :yank
       case op
       when :shift_right, :shift_left
         Rvim::Operations.shift_range(self, sel.start_line, sel.end_line, op == :shift_right ? 1 : -1)
