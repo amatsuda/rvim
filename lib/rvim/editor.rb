@@ -302,11 +302,17 @@ module Rvim
         [0x1b, 0x5b, 0x42] => :rvim_arrow_down,
         [0x1b, 0x5b, 0x43] => :rvim_arrow_right,
         [0x1b, 0x5b, 0x44] => :rvim_arrow_left,
+        "\e[H".bytes => :ed_move_to_beg,
+        "\e[F".bytes => :rvim_end_of_line,
+        "\e[5~".bytes => :rvim_page_up,
+        "\e[6~".bytes => :rvim_page_down,
       }
       arrow_keys.each do |bytes, sym|
         @config.add_default_key_binding_by_keymap(:vi_insert, bytes, sym)
         @config.add_default_key_binding_by_keymap(:vi_command, bytes, sym)
       end
+      @config.add_default_key_binding_by_keymap(:vi_insert, "\e[3~".bytes, :key_delete)
+      @config.add_default_key_binding_by_keymap(:vi_command, "\e[3~".bytes, :rvim_delete_char)
       @config.add_default_key_binding_by_keymap(:vi_command, [?v.ord], :rvim_visual_char)
       @config.add_default_key_binding_by_keymap(:vi_command, [?V.ord], :rvim_visual_line)
       @config.add_default_key_binding_by_keymap(:vi_command, [0x16], :rvim_visual_block) # Ctrl-V
@@ -5149,11 +5155,11 @@ module Rvim
         if mapping.callback
           command_undo_step { mapping.callback.call }
         elsif mapping.recursive
-          mapping.rhs.each_char { |c| dispatch_synthesized_key(c) }
+          Rvim::Keymap.each_key(mapping.rhs) { |k| dispatch_synthesized_key(k) }
         else
           @map_noremap_active = true
           begin
-            mapping.rhs.each_char { |c| dispatch_synthesized_key(c) }
+            Rvim::Keymap.each_key(mapping.rhs) { |k| dispatch_synthesized_key(k) }
           ensure
             @map_noremap_active = false
           end
@@ -5166,7 +5172,7 @@ module Rvim
 
     private def dispatch_synthesized_key(ch)
       key = synthesize_key(ch)
-      update(key)
+      update(key) if key.method_symbol # or a special key that does nothing
     end
 
     # Feed one typed character as if it came from the terminal, resolving
@@ -5180,7 +5186,7 @@ module Rvim
     private def synthesize_key(ch)
       sym = nil
       bytes = ch.bytes
-      if bytes.size == 1
+      if bytes.size == 1 || ch.match?(/\A#{Rvim::Keymap::SPECIAL_KEY}\z/o)
         result = @config.key_bindings.get(bytes)
         sym = case result
               when Symbol then result

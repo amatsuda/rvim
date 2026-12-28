@@ -718,12 +718,7 @@ module Rvim
         # escape_ks is irrelevant (no K_SPECIAL on rvim).
         state.function '_rvim_api_feedkeys' do |keys, _mode, _escape_ks|
           str = keys.to_s
-          # Walk byte-by-byte so multi-byte UTF-8 keys are preserved
-          # as their constituent bytes (matches what Reline delivers
-          # for real typed input).
-          str.each_char do |ch|
-            editor.feed_key(ch)
-          end
+          Rvim::Keymap.each_key(str) { |key| editor.feed_key(key) }
         end
       end
 

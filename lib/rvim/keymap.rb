@@ -126,6 +126,13 @@ module Rvim
     }.freeze
 
     REVERSE_KEYS_LONG_FIRST = REVERSE_TAGS.keys.sort_by { |k| -k.bytesize }.freeze
+    SPECIAL_KEY = /\e(?:\[[A-Z]|\[\d+~|O[P-S])/
+
+    # The keys in a string: characters, and escape sequences such as the one
+    # for <Left>.
+    def self.each_key(str, &block)
+      str.scan(/#{SPECIAL_KEY}|./mo, &block)
+    end
 
     def self.render(str)
       out = +''
