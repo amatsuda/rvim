@@ -81,4 +81,10 @@ class TestTextObjectCount < Test::Unit::TestCase
     assert_edit NESTED, 'fbvi(i(d', '() ef'
     assert_edit PARAGRAPHS, 'vipipd', 'ef|gh||ij|kl'
   end
+
+  def test_line_boundaries
+    assert_edit 'ab||cd ef', 'd2iw', 'cd ef'
+    assert_edit 'ab||cd', "jciwX\e", 'ab|X|cd'
+    assert_edit 'ab||cd', 'jdiw', 'ab||cd'
+  end
 end

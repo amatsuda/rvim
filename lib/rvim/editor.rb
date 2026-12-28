@@ -5859,7 +5859,9 @@ module Rvim
 
       range = Rvim::TextObject.find(key.char, self, inclusive: inclusive, count: @text_object_count)
       range = force_kind(range) if range
-      if range
+      if range.nil? && current_line.empty? && @vi_waiting_operator == :vi_change_meta_confirm && %w[w W].include?(key.char)
+        @config.editing_mode = :vi_insert # ciw on an empty line
+      elsif range
         before = @buffer_of_lines.map(&:dup)
         apply_pending_operator_to_range(range)
         if @buffer_of_lines != before
@@ -5873,6 +5875,10 @@ module Rvim
     end
 
     private def apply_pending_operator_to_range(sel)
+      if @vi_waiting_operator == :vi_delete_meta_confirm && sel.charwise?
+        ends = [[sel.start_line, sel.start_col], [sel.end_line, sel.end_col]]
+        sel = Rvim::Selection.from(:line, *ends, @buffer_of_lines) if all_text_of_lines?(*ends)
+      end
       case @vi_waiting_operator
       when :vi_delete_meta_confirm
         Rvim::Operations.delete(self, sel)
@@ -8099,18 +8105,24 @@ module Rvim
       end_pos = predecessor_position(end_pos) unless inclusive
       return if end_pos.nil? || (start_pos <=> end_pos) > 0
 
-      # :help d-special
-      if op == :delete && motion != '%' && forced.nil? && start_pos[0] < end_pos[0]
-        before = @buffer_of_lines[start_pos[0]].byteslice(0, start_pos[1])
-        rest = @buffer_of_lines[end_pos[0]]
-        after = rest.byteslice(Rvim::Selection.end_of_char_at(rest, end_pos[1])..).to_s
-        return apply_op_linewise(op, start_pos[0], end_pos[0]) if "#{before}#{after}".match?(/\A\s*\z/)
+      if op == :delete && motion != '%' && forced.nil? && all_text_of_lines?(start_pos, end_pos)
+        return apply_op_linewise(op, start_pos[0], end_pos[0])
       end
 
       sel = Rvim::Selection.from(:char, start_pos, end_pos, @buffer_of_lines)
       return unless sel
 
       run_operator_on_selection(op, sel, motion: motion)
+    end
+
+    # Deleting that is linewise, :help d-special.
+    private def all_text_of_lines?(start_pos, end_pos)
+      return false unless start_pos[0] < end_pos[0]
+
+      last_line = @buffer_of_lines[end_pos[0]]
+      before = @buffer_of_lines[start_pos[0]].byteslice(0, start_pos[1])
+      after = last_line.byteslice(Rvim::Selection.end_of_char_at(last_line, end_pos[1])..).to_s
+      "#{before}#{after}".match?(/\A\s*\z/)
     end
 
     # A yank leaves the cursor in the column (in bytes) where the range starts.
