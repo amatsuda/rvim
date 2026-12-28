@@ -38,13 +38,20 @@ module Rvim
       cells(line, tabstop).sum(&:width)
     end
 
-    def self.from(mode, anchor, cursor, buffer_of_lines, tabstop: 8, to_eol: false)
+    # With line_break, a charwise selection that ends past the last character
+    # of a line contains the line break. The last line has none to contain.
+    def self.from(mode, anchor, cursor, buffer_of_lines, tabstop: 8, to_eol: false, line_break: false)
       al, ac = anchor
       cl, cc = cursor
       sel = allocate
       sel.send(:initialize_from, mode, al, ac, cl, cc, buffer_of_lines)
       sel.send(:initialize_block, anchor, cursor, buffer_of_lines, tabstop, to_eol) if mode == :block
+      sel.send(:initialize_line_break, buffer_of_lines) if mode == :char && line_break
       sel
+    end
+
+    def line_break?
+      !!@line_break
     end
 
     def linewise?
@@ -144,6 +151,10 @@ module Rvim
     end
 
     private
+
+    def initialize_line_break(buffer_of_lines)
+      @line_break = @end_line < buffer_of_lines.size - 1 && @end_col >= buffer_of_lines[@end_line].bytesize
+    end
 
     def initialize_block(anchor, cursor, buffer_of_lines, tabstop, to_eol)
       @tabstop = tabstop

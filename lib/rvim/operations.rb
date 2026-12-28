@@ -184,6 +184,10 @@ module Rvim
         merged = String.new(first_head + last_tail, encoding: buffer[sel.start_line].encoding)
         buffer[sel.start_line..sel.end_line] = [merged]
       end
+      if sel.line_break?
+        line = buffer[sel.start_line]
+        buffer[sel.start_line, 2] = [String.new(line + buffer[sel.start_line + 1], encoding: line.encoding)]
+      end
       editor.move_cursor_to(sel.start_line, sel.start_col)
     end
 
@@ -376,6 +380,11 @@ module Rvim
     end
 
     def extract_char(buffer, sel)
+      text = extract_char_in_lines(buffer, sel)
+      sel.line_break? ? "#{text}\n" : text
+    end
+
+    def extract_char_in_lines(buffer, sel)
       if sel.start_line == sel.end_line
         line = buffer[sel.start_line]
         cut_end = Rvim::Selection.end_of_char_at(line, sel.end_col)

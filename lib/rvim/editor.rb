@@ -4715,6 +4715,9 @@ module Rvim
           # Operators move the cursor before they leave visual mode.
           @last_visual[:last_end] = visual_end if @visual_mode.nil? && @last_visual
           @last_visual_size = visual_size if @visual_mode.nil? && !VISUAL_END_KEYS.include?(charify(key.char))
+          if @visual_mode.nil? && editing_mode_label == :vi_command && @byte_pointer >= current_line.bytesize
+            Rvim::Operations.keep_cursor_on_line(self, @line_index, @byte_pointer)
+          end
           # Reline's input_key was bypassed, so push undo manually.
           push_undo_redo(true) if pre_buffer.changed?(@buffer_of_lines)
         else
@@ -4739,7 +4742,10 @@ module Rvim
         typed = @waiting_proc.nil? # and not e.g. the name of a register
         maybe_expand_insert_abbreviation(key) if typed && pre_mode == :vi_insert
         pre_cursor = [@line_index, @byte_pointer]
+        @reselected = false
         super
+        # Reline moves the cursor back from the end of the line.
+        move_cursor_to(*@last_visual[:last_end]) if @reselected && @visual_mode
         @modified = true if pre_buffer.changed?(@buffer_of_lines)
         align_closing_brace(key) if typed && pre_mode == :vi_insert
         track_insert_start(pre_cursor, pre_buffer) if pre_mode == :vi_insert
@@ -5723,7 +5729,8 @@ module Rvim
         [@line_index, @byte_pointer],
         @buffer_of_lines,
         tabstop: tab_columns,
-        to_eol: @block_to_eol,
+        to_eol: @visual_to_eol,
+        line_break: true,
       )
     end
 
@@ -5769,19 +5776,26 @@ module Rvim
       return unless @visual_mode == :char || @visual_mode == :block
 
       dollar = charify(key.char) == '$'
-      # `$` extends a block to the end of every line, until the cursor is
+      # After `$` the selection reaches to the end of any line that the
+      # cursor is moved to, or of every line of a block, until the cursor is
       # moved horizontally.
-      @block_to_eol = dollar || (@block_to_eol && (@vi_arg || vertical_motion?(key))) if @visual_mode == :block
-      past_eol = @visual_mode == :block && past_short_line?(key)
-      return unless dollar || @block_to_eol || past_eol
+      @visual_to_eol = dollar || (@visual_to_eol && (@vi_arg || vertical_motion?(key) || stays_at_eol?(key)))
+      past_eol = past_short_line?(key)
+      return unless dollar || @visual_to_eol || past_eol
 
       line = @buffer_of_lines[@line_index] || ''
       @byte_pointer = line.bytesize
       @last_vertical_pos = [@line_index, @byte_pointer] if past_eol
     end
 
+    # `l` can't move further, and `"a` doesn't move.
+    private def stays_at_eol?(key)
+      @visual_mode == :char && (%w[l "].include?(charify(key.char)) || @pending_register)
+    end
+
     # j or k went to a line that ends before the column they are keeping.
-    # Staying on its last character would widen a block to the left.
+    # Staying on its last character would widen a block to the left, and leave
+    # the line break out of a charwise selection.
     private def past_short_line?(key)
       return false unless @want_column && Rvim::Selection.width(current_line, tab_columns) <= @want_column
       return true if @last_vertical_pos == [@line_index, @byte_pointer]
@@ -5882,7 +5896,7 @@ module Rvim
           al, ac = @visual_anchor
           move_cursor_to(al, ac)
           @visual_anchor = new_anchor
-          @block_to_eol = false
+          @visual_to_eol = false
         end
         return true
       when 'y'
@@ -6104,14 +6118,14 @@ module Rvim
         exit_visual
       else
         @visual_mode = mode
-        @block_to_eol = false
+        @visual_to_eol = false
         @visual_anchor ||= [@line_index, @byte_pointer]
       end
     end
 
     private def enter_visual(mode)
       @visual_mode = mode
-      @block_to_eol = false
+      @visual_to_eol = false
       @visual_anchor = [@line_index, @byte_pointer]
     end
 
@@ -6121,10 +6135,10 @@ module Rvim
           mode: @visual_mode,
           anchor: @visual_anchor.dup,
           last_end: [@line_index, @byte_pointer],
-          to_eol: @block_to_eol,
+          to_eol: @visual_to_eol,
         }
       end
-      @block_to_eol = false
+      @visual_to_eol = false
       @visual_mode = nil
       @visual_anchor = nil
     end
@@ -6135,8 +6149,8 @@ module Rvim
     private def selection_size
       sel = selection
       if sel.blockwise?
-        return { mode: :block, lines: sel.end_line - sel.start_line + 1, to_eol: @block_to_eol,
-                 width: @block_to_eol ? 1 : sel.end_vcol - sel.start_vcol + 1 }
+        return { mode: :block, lines: sel.end_line - sel.start_line + 1, to_eol: @visual_to_eol,
+                 width: @visual_to_eol ? 1 : sel.end_vcol - sel.start_vcol + 1 }
       end
 
       last = @buffer_of_lines[sel.end_line] || ''
@@ -6177,10 +6191,10 @@ module Rvim
     private def extend_block(size, count)
       left = Rvim::Selection.cells(current_line, tab_columns).find { |c| c.byte >= @byte_pointer }&.vcol.to_i
       @line_index = [@line_index + size[:lines] * count - 1, @buffer_of_lines.size - 1].min
-      @block_to_eol = size[:to_eol]
+      @visual_to_eol = size[:to_eol]
       right = left + size[:width] * count - 1
       cell = Rvim::Selection.cells(current_line, tab_columns).reverse.find { |c| c.vcol <= right }
-      @byte_pointer = @block_to_eol ? current_line.bytesize : cell&.byte.to_i
+      @byte_pointer = @visual_to_eol ? current_line.bytesize : cell&.byte.to_i
     end
 
     private def rvim_visual_char(key)
@@ -6201,7 +6215,7 @@ module Rvim
       if !append
         vcol = sel.start_vcol
         col = row.first
-      elsif @block_to_eol
+      elsif @visual_to_eol
         col = line.bytesize
       else
         vcol = sel.end_vcol + 1
@@ -7919,9 +7933,9 @@ module Rvim
 
       @visual_mode = @last_visual[:mode]
       @visual_anchor = @last_visual[:anchor].dup
-      @block_to_eol = @last_visual[:to_eol]
-      le, lc = @last_visual[:last_end]
-      move_cursor_to(le, lc)
+      @visual_to_eol = @last_visual[:to_eol]
+      move_cursor_to(*@last_visual[:last_end])
+      @reselected = true
     end
 
     private def rvim_open_below(key)
@@ -8444,8 +8458,8 @@ module Rvim
           offset += 1
         end
         @buffer_of_lines.insert(@line_index + offset, last)
-        @line_index += offset
-        @byte_pointer = [lines.last.bytesize - last_mbchar_size(lines.last), 0].max
+        # At the start of the text, not at its end as for a single line.
+        Rvim::Operations.keep_cursor_on_line(self, @line_index, insert_at)
       end
     end
 
