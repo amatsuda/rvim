@@ -35,7 +35,22 @@ class TestCursorColumnTabs < Test::Unit::TestCase
   end
 
   def test_cursor_on_the_tab_itself
+    @editor.config.editing_mode = :vi_command
+    assert_equal [0, 1], position(LINE, 0)
+    @editor.settings.set(:list, true)
     assert_equal [0, 0], position(LINE, 0)
+    @editor.settings.set(:list, false)
+    @editor.config.editing_mode = :vi_insert
+    assert_equal [0, 0], position(LINE, 0)
+  end
+
+  def test_moving_down_from_a_tab
+    @editor.config.editing_mode = :vi_command
+    @editor.settings.set(:tabstop, 8)
+    position("a\tb", 1)
+    @editor.buffer_of_lines << +'cdefghijklmn'
+    @editor.feed_key('j')
+    assert_equal 7, @editor.byte_pointer
   end
 
   def test_default_tabstop

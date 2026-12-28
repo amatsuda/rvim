@@ -942,6 +942,7 @@ module Rvim
 
       cursor_line_text = buffer.lines[cursor_line] || ''
       col = display_column(cursor_line_text, cursor_byte)
+      col = display_column(cursor_line_text, cursor_byte + 1) - 1 if @editor.cursor_at_end_of_tab?
       return [cursor_line - win.scroll_top, col] unless wrap_on
 
       display_row = 0

@@ -7079,7 +7079,18 @@ module Rvim
 
     # The screen column of the cursor. Reline counts every tab as 2 columns.
     def current_byte_pointer_cursor
-      Rvim::Selection.width(current_line.byteslice(0, @byte_pointer), tab_columns)
+      before = current_line.byteslice(0, @byte_pointer)
+      return Rvim::Selection.width("#{before}\t", tab_columns) - 1 if cursor_at_end_of_tab?
+
+      Rvim::Selection.width(before, tab_columns)
+    end
+
+    # In normal mode the cursor is on the last column of a tab, unless 'list'
+    # shows what the tab is made of. In visual mode it isn't when it is in
+    # front of where the selection was started.
+    def cursor_at_end_of_tab?
+      current_line.getbyte(@byte_pointer) == 9 && editing_mode_label == :vi_command && !@settings.get(:list) &&
+        (@visual_anchor.nil? || !([@line_index, @byte_pointer] <=> @visual_anchor).negative?)
     end
 
     # Put the cursor on the character at a screen column or, when the line
