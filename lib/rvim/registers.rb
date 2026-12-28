@@ -31,6 +31,11 @@ module Rvim
       @table['0'] = RegisterEntry.new(text, kind)
     end
 
+    # Text from within a line, unless a register was given for it.
+    def write_small_delete(text)
+      @table['-'] = RegisterEntry.new(text, :char)
+    end
+
     def write_delete_history(text, kind)
       8.downto(1) do |i|
         if @table.key?(i.to_s)

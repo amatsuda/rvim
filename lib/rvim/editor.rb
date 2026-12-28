@@ -1281,7 +1281,7 @@ module Rvim
 
         @waiting_proc = nil
         skip_expression if name == '='
-        next unless name.match?(/\A[a-zA-Z0-9"+*%:]\z/)
+        next unless name.match?(/\A[a-zA-Z0-9"+*%:-]\z/)
 
         entry = read_register(name == '*' ? '+' : name)
         literal ? insert_register_literally(entry) : type_register(entry) if entry
@@ -1434,7 +1434,9 @@ module Rvim
       return if start >= stop
 
       line = @buffer_of_lines[@line_index]
-      write_register(line.byteslice(start, stop - start), :char, register: @pending_register)
+      text = line.byteslice(start, stop - start)
+      write_register(text, :char, register: @pending_register)
+      record_deleted_text(text, :char)
       consume_pending_register
       @buffer_of_lines[@line_index] = String.new(
         line.byteslice(0, start) + line.byteslice(stop, line.bytesize - stop),
@@ -1464,6 +1466,7 @@ module Rvim
       if take.positive?
         deleted = line.byteslice(pos, take)
         write_register(deleted, :char, register: @pending_register) if deleted
+        record_deleted_text(deleted, :char) if deleted
         @buffer_of_lines[@line_index] = String.new(
           line.byteslice(0, pos).to_s + line.byteslice(pos + take, line.bytesize - pos - take).to_s,
           encoding: encoding,
@@ -5477,7 +5480,7 @@ module Rvim
       @waiting_proc = lambda do |reg_key, _sym|
         @waiting_proc = nil
         ch = reg_key.is_a?(Integer) ? reg_key.chr : reg_key.to_s
-        if ch =~ /\A[a-zA-Z0-9"+%_:]\z/
+        if ch =~ /\A[a-zA-Z0-9"+*%_:-]\z/
           @pending_register = ch
           @count_before_register = arg
         end
@@ -6190,7 +6193,7 @@ module Rvim
       name = register || '"'
       return if name == '_' # black hole
 
-      if name == '+'
+      if name == '+' || name == '*'
         write_system_clipboard(text, kind)
       end
       if name == '%' || name == ':' # read-only
@@ -6234,7 +6237,7 @@ module Rvim
 
     def read_register(name = nil)
       n = name || '"'
-      if n == '+' || (name.nil? && clipboard_aliases_unnamed?)
+      if n == '+' || n == '*' || (name.nil? && clipboard_aliases_unnamed?)
         # Vim's `clipboard=unnamedplus` aliases the unnamed register (`"`)
         # to the system clipboard for both write AND read, so `p` pastes
         # whatever was last copied externally.
@@ -6265,7 +6268,7 @@ module Rvim
       when :yank
         @registers.write_yank_history(content, kind)
       when :delete, :change
-        @registers.write_delete_history(content, kind)
+        record_deleted_text(content, kind)
       end
       # Record region: cursor at this point is the start of the affected area
       # (operators move the cursor to the start). We approximate end with the
@@ -6275,6 +6278,19 @@ module Rvim
         end: [@line_index, @byte_pointer],
       }
       consume_pending_register
+    end
+
+    # Deletes that these motions made go to "1 even if they are small.
+    BIG_DELETE_MOTIONS = %w[% ( ) ` / ? n N { }].freeze
+
+    private def record_deleted_text(text, kind)
+      several_lines = kind == :line || (text.is_a?(Array) ? text.size > 1 : text.include?("\n"))
+      if several_lines || BIG_DELETE_MOTIONS.include?(@delete_motion)
+        @registers.write_delete_history(text, kind)
+      end
+      return if several_lines || @pending_register
+
+      @registers.write_small_delete(Array(text).join)
     end
 
     def move_cursor_to(line, byte)
@@ -7944,7 +7960,8 @@ module Rvim
         adjacent = first_ch == 't' && @rvim_last_op_count == 1 && next_char_is?(second)
         next if post == pre && !adjacent && !(first_ch == 'g' && second == 'g')
 
-        apply_op_to_range(op, pre, post, kind: linewise ? :line : :char, inclusive: inclusive, single_char_ok: adjacent)
+        apply_op_to_range(op, pre, post, kind: linewise ? :line : :char, inclusive: inclusive, single_char_ok: adjacent,
+                                     motion: (first_ch if first_ch == '`'))
       end
     end
 
@@ -8048,7 +8065,7 @@ module Rvim
       sel = Rvim::Selection.from(:char, start_pos, end_pos, @buffer_of_lines)
       return unless sel
 
-      run_operator_on_selection(op, sel)
+      run_operator_on_selection(op, sel, motion: motion)
     end
 
     # A yank leaves the cursor in the column (in bytes) where the range starts.
@@ -8062,7 +8079,8 @@ module Rvim
       move_cursor_to(start_line, column) if op == :yank
     end
 
-    private def run_operator_on_selection(op, sel)
+    private def run_operator_on_selection(op, sel, motion: nil)
+      @delete_motion = motion
       case op
       when :shift_right, :shift_left
         Rvim::Operations.shift_range(self, sel.start_line, sel.end_line, op == :shift_right ? 1 : -1)
@@ -8081,6 +8099,8 @@ module Rvim
       when *CASE_OPERATORS.keys
         apply_case_to_range(op, sel)
       end
+    ensure
+      @delete_motion = nil
     end
 
     private def predecessor_position(pos)
