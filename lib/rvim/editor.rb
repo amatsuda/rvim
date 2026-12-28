@@ -5403,15 +5403,26 @@ module Rvim
       line = current_line
       from = @insert_start&.first == @line_index ? [@insert_start.last, @byte_pointer].min : 0
       typed = line.byteslice(from, line.bytesize - from)
-      word_start, word_end, entry = @abbreviations.find(typed, @byte_pointer - from, :insert)
+      word_start, word_end, entry = @abbreviations.find(typed, @byte_pointer - from, :insert, symbols: ["\e", "\r"].include?(ch))
       return unless entry
 
       word_start += from
       word_end += from
       rest = line.byteslice(word_end, line.bytesize - word_end)
-      @buffer_of_lines[@line_index] = String.new(line.byteslice(0, word_start) + entry.rhs + rest, encoding: encoding)
-      @byte_pointer = word_start + entry.rhs.bytesize
+      text = entry.rhs
+      text = '' if text.match?(/[\x00-\x1F\x7F]/) # keys such as <CR>: typed below
+      @buffer_of_lines[@line_index] = String.new(line.byteslice(0, word_start) + text + rest, encoding: encoding)
+      @byte_pointer = word_start + text.bytesize
       @modified = true
+      type_abbreviation(entry) if text != entry.rhs
+    end
+
+    private def type_abbreviation(entry)
+      replaying = @replaying
+      @replaying = true # only the keys that the user typed are recorded
+      expand_mapping(Rvim::Keymap::Mapping.new(rhs: entry.rhs, recursive: false))
+    ensure
+      @replaying = replaying
     end
 
     # Where the text typed in this insert begins: at the cursor, once it is
@@ -6637,7 +6648,7 @@ module Rvim
       return if @abbreviations.nil? || @abbreviations.empty?(:cmdline)
       return unless word_terminator?(ch)
 
-      word_start, _, entry = @abbreviations.find(@prompt_buffer, @prompt_buffer.bytesize, :cmdline)
+      word_start, _, entry = @abbreviations.find(@prompt_buffer, @prompt_buffer.bytesize, :cmdline, symbols: ch == "\r")
       @prompt_buffer = +(@prompt_buffer.byteslice(0, word_start) + entry.rhs) if entry
     end
 

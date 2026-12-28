@@ -1980,6 +1980,7 @@ module Rvim
       end
 
       recursive = !%i[noreabbrev inoreabbrev cnoreabbrev].include?(parsed.verb)
+      rhs = Rvim::Keymap.expand(rhs.gsub("\x16", ''))
       editor.abbreviations.add(modes, lhs, rhs, recursive: recursive)
     end
 
@@ -2696,7 +2697,7 @@ module Rvim
 
           tag = ABBREV_MODE_TAGS[mode] || ' '
           marker = entry.recursive ? ' ' : '*'
-          rows << format('   %s%s    %-18s %s', tag, marker, lhs, entry.rhs)
+          rows << format('   %s%s    %-18s %s', tag, marker, lhs, Rvim::Keymap.render(entry.rhs))
         end
       end
       [header] + rows

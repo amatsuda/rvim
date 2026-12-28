@@ -47,16 +47,31 @@ module Rvim
       find(line, word_end, mode)
     end
 
-    # The abbreviation right before word_end, in the same form.
-    def find(line, word_end, mode)
-      lhs = Completion.base_at(line, word_end)
-      return nil if lhs.empty?
+    # The abbreviation right before word_end, in the same form. :help
+    # abbreviations tells which kinds of names there are: `foo`, `#i` and
+    # `x#`. The last, which a space doesn't end, are only found with symbols.
+    def find(line, word_end, mode, symbols: false)
+      before = line.byteslice(0, word_end)
+      lhs, entry = @table[mode].select { |name, _| before.end_with?(name) && complete?(name, before, symbols) }.max_by { |name, _| name.size }
+      [word_end - lhs.bytesize, word_end, entry] if entry
+    end
 
-      word_start = word_end - lhs.bytesize
-      entry = lookup(mode, lhs)
-      return nil unless entry
+    private def complete?(name, before, symbols)
+      preceding = before[-name.size - 1] if before.size > name.size
+      preceding_kind = preceding ? kind(preceding) : :space
+      *head, last = name.chars.map { |ch| kind(ch) }
+      if last != :word
+        symbols && preceding_kind == :space
+      elsif head.all?(:word)
+        preceding_kind != :word
+      else
+        head.none?(:word) && preceding_kind != :punct
+      end
+    end
 
-      [word_start, word_end, entry]
+    private def kind(char)
+      word = Rvim::WordClass.of(char, false)
+      %i[space punct].include?(word) ? word : :word
     end
   end
 end
