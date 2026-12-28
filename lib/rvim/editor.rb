@@ -4703,6 +4703,19 @@ module Rvim
       @screen = screen
     end
 
+    # Reline sets @resized on SIGWINCH and, after a suspension, on SIGCONT.
+    def redraw_if_resized
+      return unless @resized
+
+      @resized = false
+      @screen&.invalidate
+    end
+
+    # Ctrl-L
+    private def ed_clear_screen(_key = nil)
+      @screen&.invalidate
+    end
+
     def render
       return if @settings.get(:lazyredraw) && @replaying
 
@@ -9125,6 +9138,7 @@ module Rvim
         editor.set_signal_handlers
         Reline::IOGate.with_raw_input do
           loop do
+            editor.redraw_if_resized
             screen.render
             # Drain any pending LSP messages (diagnostics, hover responses,
             # etc.) so they're visible before the next render. Cheap when

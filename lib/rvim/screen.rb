@@ -56,7 +56,13 @@ module Rvim
     MOUSE_ENABLE = "\e[?1000h\e[?1006h"
     MOUSE_DISABLE = "\e[?1006l\e[?1000l"
 
+    # Draw everything next time, as the terminal may not show what was drawn.
+    def invalidate
+      @drawn = nil
+    end
+
     def setup
+      invalidate
       $stdout.write(SMCUP)
       $stdout.write(CLEAR)
       $stdout.write(HOME)
@@ -162,10 +168,16 @@ module Rvim
       end
       out << cursor_shape_for_mode
       out << SHOW_CURSOR
+      # The main loop comes here even when nothing happened. Drawing the same
+      # again would make the cursor flicker.
+      frame = [@rows, @cols, out]
+      return if frame == @drawn
 
+      @drawn = nil # in case that writing fails halfway
       begin
         $stdout.write(out)
         $stdout.flush
+        @drawn = frame
       rescue Errno::EIO, Errno::ENXIO, Errno::EPIPE => e
         raise TerminalClosed, "error writing to the terminal (#{e.message})"
       end

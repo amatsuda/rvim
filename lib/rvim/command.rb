@@ -586,13 +586,14 @@ module Rvim
       when :normal
         execute_normal(editor, parsed)
       when :redraw
-        # :redraw / :redraw! / :redrawstatus / :redrawtabline force a
-        # screen repaint in vim. Our render loop already redraws every
-        # tick; the explicit command is a no-op for us. :helptags also
+        # :redraw / :redrawstatus / :redrawtabline force a screen repaint
+        # in vim. Our render loop draws whatever changed on every tick, so
+        # only :redraw! has something to do. :helptags also
         # routes here — we don't ship a tags index, but lazy.nvim
         # follows every install/update with a :helptags pass that we
         # can safely ignore. :echohl (sets the highlight group for
         # subsequent :echo) is another decorative no-op.
+        editor.send(:ed_clear_screen) if parsed.bang
       when :echo
         # :echo / :echomsg / :echon / :echoerr — surface the argument
         # as a status message. We strip leading/trailing quotes that
