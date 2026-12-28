@@ -270,6 +270,7 @@ module Rvim
 
     private def install_key_bindings
       @config.add_default_key_binding_by_keymap(:vi_command, [?g.ord], :rvim_g_prefix)
+      @config.add_default_key_binding_by_keymap(:vi_command, [?$.ord], :rvim_end_of_line)
       @config.add_default_key_binding_by_keymap(:vi_command, [0x20], :rvim_char_right)
       @config.add_default_key_binding_by_keymap(:vi_command, [0x08], :rvim_char_left)
       @config.add_default_key_binding_by_keymap(:vi_command, [0x7F], :rvim_char_left)
@@ -1404,19 +1405,27 @@ module Rvim
 
     # With a count, also deletes the count - 1 lines below.
     private def rvim_delete_to_eol(key, arg: 1)
-      last_line = [@line_index + arg - 1, @buffer_of_lines.size - 1].min
-      if last_line > @line_index
-        last = @buffer_of_lines[last_line]
-        last_col = last.bytesize - Reline::Unicode.get_prev_mbchar_size(last, last.bytesize)
-        Rvim::Operations.delete(self, Rvim::Selection.from(:char, [@line_index, @byte_pointer], [last_line, last_col], @buffer_of_lines))
+      if arg > 1
+        operate_to_eol(:delete, arg)
       else
-        cut_within_line(@byte_pointer, (@buffer_of_lines[@line_index] || '').bytesize)
+        cut_within_line(@byte_pointer, current_line.bytesize)
       end
     end
 
     private def rvim_change_to_eol(key, arg: 1)
-      rvim_delete_to_eol(key, arg: arg)
+      return operate_to_eol(:change, arg) if arg > 1
+
+      cut_within_line(@byte_pointer, current_line.bytesize)
       @config.editing_mode = :vi_insert
+    end
+
+    # Fails on the last line, like `2$`.
+    private def operate_to_eol(op, count)
+      return if @line_index == @buffer_of_lines.size - 1
+
+      last_line = [@line_index + count - 1, @buffer_of_lines.size - 1].min
+      to = [last_line, @buffer_of_lines[last_line].bytesize]
+      apply_op_to_range(op, [@line_index, @byte_pointer], to, kind: :char, inclusive: true, single_char_ok: true)
     end
 
     # Delete bytes start...stop of the current line into the register,
@@ -4066,6 +4075,15 @@ module Rvim
       @modified = true
     end
 
+    # `$`: the end of the line [count] - 1 lines down.
+    private def rvim_end_of_line(key, arg: 1)
+      last_line = @buffer_of_lines.size - 1
+      return if arg > 1 && @line_index == last_line
+
+      @line_index = [@line_index + arg - 1, last_line].min
+      @byte_pointer = current_line.bytesize
+    end
+
     # Space and Backspace: like l and h, but they go on to the next and the
     # previous line. In visual mode they stop on the line break, too.
     private def rvim_char_right(key, arg: 1)
@@ -5993,6 +6011,10 @@ module Rvim
           push_jump
           move_cursor_to_line(0, wanted_column)
           return true
+        when '_', 'e', 'E', '0', '^', 'm', '$'
+          rvim_g_prefix(key, arg: visual_count)
+          @waiting_proc.call(ch, nil)
+          return true
         when *CASE_OPERATORS.values
           apply_case_to_range(CASE_OPERATORS.key(ch), selection)
           exit_visual
@@ -7202,6 +7224,10 @@ module Rvim
         when 'e', 'e'.ord then word_end_backward(saved_arg, big: false)
         when 'E', 'E'.ord then word_end_backward(saved_arg, big: true)
         when '_', '_'.ord then last_nonblank_motion(saved_arg)
+        when '0', '0'.ord then move_in_display_row(:start)
+        when '^', '^'.ord then move_in_display_row(:first_nonblank)
+        when 'm', 'm'.ord then move_in_display_row(:middle)
+        when '$', '$'.ord then move_in_display_row(:end)
         when 'J', 'J'.ord then join_lines_at_cursor(saved_arg, spaces: false)
         when 'I', 'I'.ord
           @byte_pointer = 0
@@ -7612,6 +7638,21 @@ module Rvim
       end
     end
 
+    # g0, g^, gm and g$: within the row of a wrapped line that the cursor is on.
+    private def move_in_display_row(place)
+      width = @screen.content_width_for(@current_window) if @settings.get(:wrap) && @screen && @current_window
+      start = width ? display_row_start(width) : 0
+      cells = Rvim::Selection.cells(current_line, tab_columns).select { |c| c.vcol >= start && (width.nil? || c.vcol < start + width) }
+      cell = case place
+             when :start then cells.first
+             when :first_nonblank then cells.find { |c| !c.text.match?(/\s/) } || cells.last
+             when :middle then cells.reverse.find { |c| c.vcol <= start + (width || 80) / 2 }
+             when :end then cells.last
+             end
+      @byte_pointer = cell.byte if cell
+      forget_wanted_column
+    end
+
     # The screen column where the cursor's row of a wrapped line starts.
     private def display_row_start(width)
       line = @screen.rendered_lines(@buffer_of_lines)[@line_index]
@@ -7842,7 +7883,7 @@ module Rvim
         when 'g'
           case second
           when 'g', 'j', 'k' then linewise = true
-          when 'e', 'E', '_' then inclusive = true
+          when 'e', 'E', '_', '$' then inclusive = true
           end
         end
         # A motion that found nothing (fx with no x) cancels the operator.
@@ -8268,6 +8309,8 @@ module Rvim
 
     # `Y` is `y$` (NeoVim's default mapping).
     private def rvim_yank_to_eol(key, arg: 1)
+      return operate_to_eol(:yank, arg) if arg > 1
+
       line = current_line
       return if line.empty?
 
