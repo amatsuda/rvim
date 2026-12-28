@@ -4865,7 +4865,11 @@ module Rvim
           @vi_arg = nil if @visual_mode.nil? # not for the next command
           # Operators move the cursor before they leave visual mode.
           @last_visual[:last_end] = visual_end if @visual_mode.nil? && @last_visual
-          @last_visual_size = visual_size if @visual_mode.nil? && !VISUAL_END_KEYS.include?(charify(key.char))
+          if @visual_mode.nil? && !VISUAL_END_KEYS.include?(charify(key.char))
+            @last_visual_size = visual_size
+            text_object = @change_keys[1..].to_a.any? { |k| %w[i a].include?(charify(k.char)) }
+            @change_visual_lines = text_object ? nil : visual_size[:lines] unless @replaying
+          end
           if @visual_mode.nil? && editing_mode_label == :vi_command && @byte_pointer >= current_line.bytesize
             Rvim::Operations.keep_cursor_on_line(self, @line_index, @byte_pointer)
           end
@@ -5481,6 +5485,7 @@ module Rvim
     private def record_change_key(key, was_idle, snapshot = nil)
       if was_idle
         @change_keys = [key]
+        @change_visual_lines = nil
         @change_buffer_snapshot = snapshot || Rvim::BufferSnapshot.new(@buffer_of_lines)
       else
         @change_keys << key
@@ -5493,6 +5498,7 @@ module Rvim
       return unless @change_buffer_snapshot.changed?(@buffer_of_lines)
 
       @last_change_keys = @change_keys.dup
+      @last_change_visual_lines = @change_visual_lines
       @change_keys = []
       @change_buffer_snapshot = nil
     end
@@ -5748,6 +5754,8 @@ module Rvim
 
     private def rvim_dot(key, arg: 1)
       return if @last_change_keys.empty?
+      # A change of selected lines needs as many lines again.
+      return if @last_change_visual_lines && !@vi_arg && @line_index + @last_change_visual_lines > @buffer_of_lines.size
 
       count = arg
       keys = @last_change_keys.dup
