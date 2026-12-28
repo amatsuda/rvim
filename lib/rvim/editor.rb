@@ -270,6 +270,9 @@ module Rvim
 
     private def install_key_bindings
       @config.add_default_key_binding_by_keymap(:vi_command, [?g.ord], :rvim_g_prefix)
+      @config.add_default_key_binding_by_keymap(:vi_command, [0x20], :rvim_char_right)
+      @config.add_default_key_binding_by_keymap(:vi_command, [0x08], :rvim_char_left)
+      @config.add_default_key_binding_by_keymap(:vi_command, [0x7F], :rvim_char_left)
       @config.add_default_key_binding_by_keymap(:vi_command, [?o.ord], :rvim_open_below)
       @config.add_default_key_binding_by_keymap(:vi_command, [?O.ord], :rvim_open_above)
       @config.add_default_key_binding_by_keymap(:vi_command, [?Z.ord], :rvim_z_prefix)
@@ -4063,6 +4066,91 @@ module Rvim
       @modified = true
     end
 
+    # Space and Backspace: like l and h, but they go on to the next and the
+    # previous line. In visual mode they stop on the line break, too.
+    private def rvim_char_right(key, arg: 1)
+      arg.times do
+        size = mbchar_size_forward(current_line, @byte_pointer)
+        eol = @visual_mode ? current_line.bytesize : current_line.bytesize - size
+        if @byte_pointer < eol
+          @byte_pointer += size
+        elsif @line_index < @buffer_of_lines.size - 1
+          @line_index += 1
+          @byte_pointer = 0
+        else
+          break
+        end
+      end
+      @past_eol_motion = @visual_mode && @byte_pointer >= current_line.bytesize
+    end
+
+    private def rvim_char_left(key, arg: 1)
+      arg.times do
+        if @byte_pointer.positive?
+          @byte_pointer -= Reline::Unicode.get_prev_mbchar_size(current_line, @byte_pointer)
+        elsif @line_index.positive?
+          @line_index -= 1
+          @byte_pointer = current_line.bytesize
+          @byte_pointer -= last_mbchar_size(current_line) unless @visual_mode || current_line.empty?
+        else
+          break
+        end
+      end
+      @past_eol_motion = @visual_mode && @byte_pointer >= current_line.bytesize
+    end
+
+    # What an operator with Space applies to. Line breaks count as characters.
+    # A range that ends with one is linewise if it starts with the line, and
+    # leaves the line break out otherwise.
+    private def operate_right(op, count)
+      from = [@line_index, @byte_pointer]
+      line, byte = from
+      last = nil
+      count.times do
+        text = @buffer_of_lines[line]
+        break if byte >= text.bytesize && line == @buffer_of_lines.size - 1
+
+        last = [line, byte]
+        if byte >= text.bytesize
+          line += 1
+          byte = 0
+        else
+          byte += mbchar_size_forward(text, byte)
+        end
+      end
+      return unless last
+
+      if last[1] >= @buffer_of_lines[last[0]].bytesize && from[1] <= first_non_whitespace_col(current_line)
+        apply_op_linewise(op, from[0], last[0], column: from[1])
+      else
+        apply_op_to_range(op, from, last, kind: :char, inclusive: true, single_char_ok: true)
+      end
+    end
+
+    private def operate_left(op, count)
+      to = [@line_index, @byte_pointer]
+      count_line_breaks = %i[delete change].include?(op)
+      count.times do
+        if @byte_pointer.positive?
+          @byte_pointer -= Reline::Unicode.get_prev_mbchar_size(current_line, @byte_pointer)
+        elsif @line_index.positive?
+          @line_index -= 1
+          @byte_pointer = current_line.bytesize
+          @byte_pointer -= last_mbchar_size(current_line) unless count_line_breaks || current_line.empty?
+        end
+      end
+      from = [@line_index, @byte_pointer]
+      return if from == to
+
+      at_line_start = to[1].zero?
+      if at_line_start && !count_line_breaks && from[1] <= first_non_whitespace_col(current_line)
+        return apply_op_linewise(op, from[0], to[0] - 1, column: from[1])
+      end
+
+      last = at_line_start ? [to[0] - 1, @buffer_of_lines[to[0] - 1].bytesize] : predecessor_position(to)
+      run_operator_on_selection(op, Rvim::Selection.from(:char, from, last, @buffer_of_lines, line_break: at_line_start && count_line_breaks))
+    end
+
     # Arrow keys. In insert mode the cursor can sit PAST the last
     # char (vim's "between columns" semantic); in command mode it
     # must be ON a char, so we clamp to line.bytesize - 1.
@@ -5802,6 +5890,8 @@ module Rvim
       # moved horizontally.
       @visual_to_eol = dollar || (@visual_to_eol && (@vi_arg || vertical_motion?(key) || stays_at_eol?(key)))
       past_eol = past_short_line?(key)
+      past_eol ||= @past_eol_motion
+      @past_eol_motion = false
       return unless dollar || @visual_to_eol || past_eol
 
       line = @buffer_of_lines[@line_index] || ''
@@ -7669,6 +7759,9 @@ module Rvim
       ch = key.char.is_a?(Integer) ? key.char.chr : key.char.to_s
       return if op == :change && (ch == 'w' || ch == 'W') && change_word(ch == 'W')
 
+      return operate_right(op, take_operator_count) if key.method_symbol == :rvim_char_right
+      return operate_left(op, take_operator_count) if key.method_symbol == :rvim_char_left
+
       pre = [@line_index, @byte_pointer]
       inclusive = inclusive_motion_key?(key)
       linewise = linewise_motion?(key) || LINEWISE_OPERATORS.include?(op)
@@ -7796,7 +7889,7 @@ module Rvim
       forward = (pre <=> post) <= 0
       start_pos, end_pos = forward ? [pre, post] : [post, pre]
 
-      if PARAGRAPH_MOTION_CHARS.include?(motion) || SEARCH_MOTION_CHARS.include?(motion)
+      if PARAGRAPH_MOTION_CHARS.include?(motion) || SEARCH_MOTION_CHARS.include?(motion) || %w[b B].include?(motion)
         end_line_text = @buffer_of_lines[end_pos[0]].to_s
         if PARAGRAPH_MOTION_CHARS.include?(motion) && forward && end_pos[0] == @buffer_of_lines.size - 1 && !end_line_text.strip.empty? &&
            !(motion == ')' && Rvim::TextMotion.sentence_start?(@buffer_of_lines, *end_pos))
@@ -7827,6 +7920,14 @@ module Rvim
       # character under the cursor alone.
       end_pos = predecessor_position(end_pos) unless inclusive
       return if end_pos.nil? || (start_pos <=> end_pos) > 0
+
+      # :help d-special
+      if op == :delete && motion != '%' && start_pos[0] < end_pos[0]
+        before = @buffer_of_lines[start_pos[0]].byteslice(0, start_pos[1])
+        rest = @buffer_of_lines[end_pos[0]]
+        after = rest.byteslice(Rvim::Selection.end_of_char_at(rest, end_pos[1])..).to_s
+        return apply_op_linewise(op, start_pos[0], end_pos[0]) if "#{before}#{after}".match?(/\A\s*\z/)
+      end
 
       sel = Rvim::Selection.from(:char, start_pos, end_pos, @buffer_of_lines)
       return unless sel
