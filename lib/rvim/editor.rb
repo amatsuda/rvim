@@ -5794,6 +5794,23 @@ module Rvim
       count
     end
 
+    # Commands that apply to whole lines, and what they do with them.
+    VISUAL_LINE_COMMANDS = { 'D' => 'd', 'X' => 'd', 'Y' => 'y', 'C' => 'c', 'S' => 'c', 'R' => 'c' }.freeze
+
+    # A block stays one, except for S and R. D and C extend it to the end of
+    # its lines.
+    private def run_visual_line_command(key)
+      mode = @visual_mode
+      if mode == :block && !%w[S R].include?(key.char)
+        @visual_to_eol = true if %w[D C].include?(key.char)
+      else
+        @visual_mode = :line
+      end
+      intercept_visual_key(Reline::Key.new(VISUAL_LINE_COMMANDS[key.char], key.method_symbol, false))
+      @last_visual[:mode] = mode # for gv
+      true
+    end
+
     private def intercept_visual_key(key)
       @operator_column = wanted_column
       ch = key.char
@@ -5852,6 +5869,8 @@ module Rvim
         # through to whatever's bound.
         return false
       end
+
+      return run_visual_line_command(key) if VISUAL_LINE_COMMANDS.key?(ch)
 
       case ch
       when 'g'
